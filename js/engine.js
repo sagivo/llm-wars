@@ -899,7 +899,13 @@
     else if (rng() < 0.85) out.public = line(rng, LINES.calm, me.persona);
 
     // private messages
-    const enemyOf = q => { const others = v.nb.filter(z => z !== q && z !== pid); return others.length ? P(rng.pick(others)) : otherLeader >= 0 ? P(otherLeader) : 'the others'; };
+    const enemyOf = q => {
+      const others = v.nb.filter(z => z !== q && z !== pid);
+      if (others.length) return P(rng.pick(others));
+      if (otherLeader >= 0 && otherLeader !== q) return P(otherLeader);
+      const rest = s.players.filter(z => z.alive && z.id !== q && z.id !== pid);
+      return rest.length ? rest[0].name : 'nobody';
+    };
     if (target >= 0) {
       const tt = T(s, v.border[target].weakest).name;
       if (mem.betray >= 0 && per.deceit >= 0.35) out.private.push({ to: target, text: line(rng, DMS.sweet) });

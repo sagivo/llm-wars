@@ -757,21 +757,49 @@
       <div class="modal-actions"><button class="primary-btn" data-close>Got it</button></div>`);
   }
 
+  // Each lab's seat as [direct ref, OpenRouter ref]. Presets use your direct key for a lab when you have one,
+  // otherwise OpenRouter, so either kind of key works.
+  const LAB_SEATS = {
+    claude: ['anthropic:claude-sonnet-5-5', 'openrouter:anthropic/claude-sonnet-4.5'],
+    gpt: ['openai:gpt-5-mini', 'openrouter:openai/gpt-5-mini'],
+    gemini: ['google:gemini-2.5-flash', 'openrouter:google/gemini-2.5-flash'],
+    grok: ['xai:grok-4-fast', 'openrouter:x-ai/grok-4-fast'],
+  };
+  const hasKey = p => !!((LLM.settings().keys[p] || '').trim());
+  function labRef(lab) {
+    const [direct, routed] = LAB_SEATS[lab];
+    return hasKey(LLM.parseRef(direct).provider) || !hasKey('openrouter') ? direct : routed;
+  }
+  // Provider for a fresh model seat: OpenRouter if you have that key, else the first direct key you have.
+  function defaultProvider() {
+    if (hasKey('openrouter')) return 'openrouter';
+    return Object.keys(LLM.PROVIDERS).find(p => p !== 'custom' && hasKey(p)) || 'openrouter';
+  }
   const PRESETS = {
     bots: () => ({ seats: E.BOT_PERSONAS.slice(0, 5).map(p => ({ kind: 'bot', persona: p })) }),
-    frontier: () => ({ seats: ['openrouter:anthropic/claude-sonnet-4.5', 'openrouter:openai/gpt-5-mini', 'openrouter:google/gemini-2.5-flash', 'openrouter:x-ai/grok-4-fast'].map(m => ({ kind: 'llm', model: m })) }),
+    frontier: () => ({ seats: ['claude', 'gpt', 'gemini', 'grok'].map(l => ({ kind: 'llm', model: labRef(l) })) }),
+    duel: () => ({ seats: ['anthropic:claude-sonnet-5-5', 'openai:gpt-5-mini', 'anthropic:claude-haiku-5-5', 'openai:gpt-5-nano'].map(m => ({ kind: 'llm', model: m })) }),
     open: () => ({ seats: ['openrouter:deepseek/deepseek-chat-v3.1', 'openrouter:meta-llama/llama-4-maverick', 'openrouter:qwen/qwen3-235b-a22b-2507', 'openrouter:moonshotai/kimi-k2'].map(m => ({ kind: 'llm', model: m })) }),
     me: () => ({ seats: [{ kind: 'human' }, { kind: 'bot', persona: 'schemer' }, { kind: 'bot', persona: 'warlord' }, { kind: 'bot', persona: 'diplomat' }] }),
   };
   function showSetup(start) {
     const saved = savedSetup();
+    // With only Anthropic and/or OpenAI keys, open on the match you can actually start.
+    const onlyDirect = !['openrouter', 'google', 'xai'].some(hasKey) && (hasKey('anthropic') || hasKey('openai'));
+    if (onlyDirect && (start === 'frontier' || (!start && !saved))) start = 'duel';
     let st = JSON.parse(JSON.stringify(start ? Object.assign({ rounds: 12, size: 'normal' }, PRESETS[start]()) : saved || Object.assign({ rounds: 12, size: 'normal' }, PRESETS.frontier())));
     const S = LLM.settings();
-    const allModels = [];
-    for (const [k, v] of Object.entries(LLM.PROVIDERS)) for (const m of v.models) allModels.push(`${k}:${m}`);
+    const provOptions = sel => Object.entries(LLM.PROVIDERS).map(([k, v]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${esc(v.label)}${k !== 'custom' && hasKey(k) ? ' ✓' : ''}</option>`).join('');
+    // A model seat: where to call it (OpenRouter or a lab's own API) plus the model id, suggestions scoped to that provider.
+    const llmPick = s => {
+      const r = LLM.parseRef(s.model), known = !!LLM.PROVIDERS[r.provider];
+      return `<div class="llm-pick"><select class="field" data-prov title="Call the model through OpenRouter or the lab's own API">${provOptions(known ? r.provider : '')}${known ? '' : '<option value="" selected>Unknown provider</option>'}</select>`
+        + `<input class="field" data-model list="models-${known ? r.provider : ''}" value="${esc(known ? r.model : s.model || '')}" placeholder="model id" spellcheck="false" autocomplete="off"></div>`;
+    };
     const back = modal(`<h2>Set up a battle</h2><p class="sub">Choose who rules the island: free bots, real AI models, or you.</p>
       <div class="sec"><div class="sec-title">Quick start</div><div class="presets">
         <button class="preset" data-p="frontier"><b>Frontier showdown</b><span>Claude vs GPT vs Gemini vs Grok</span></button>
+        <button class="preset" data-p="duel"><b>Claude vs GPT</b><span>Direct Anthropic + OpenAI keys</span></button>
         <button class="preset" data-p="open"><b>Open-weights brawl</b><span>DeepSeek, Llama, Qwen, Kimi</span></button>
         <button class="preset" data-p="me"><b>You vs 3 bots</b><span>Free, play it yourself</span></button>
         <button class="preset" data-p="bots"><b>Bots only</b><span>Free, five personalities</span></button>
@@ -783,7 +811,7 @@
         <div><span class="lbl">Island size</span><select class="field" id="opt-size"><option value="small">Small: fast and brutal</option><option value="normal">Normal</option><option value="large">Large: room to expand</option></select></div>
       </div>
       <div class="sec" id="keys-sec"><div class="sec-title">API keys <span style="text-transform:none;letter-spacing:0;font-weight:500;color:var(--dimmer)">Stored only in this browser</span></div><div id="keys"></div></div>
-      <datalist id="models">${allModels.map(m => `<option value="${esc(m)}">`).join('')}</datalist>
+      ${Object.entries(LLM.PROVIDERS).map(([k, v]) => `<datalist id="models-${k}">${v.models.map(m => `<option value="${esc(m)}">`).join('')}</datalist>`).join('')}
       <div class="modal-actions"><span class="note" id="setup-note"></span><button class="ghost-btn" data-close>Cancel</button><button class="primary-btn" id="go">${icon('play')}<span>Start the battle</span></button></div>`);
     const draw = () => {
       const seats = $('#seats', back);
@@ -791,7 +819,7 @@
         <span class="sw" style="--c:${E.COLORS[i].hex}"></span>
         <div class="seg">${[['bot', 'bot', 'Bot'], ['llm', 'spark', 'Model'], ['human', 'user', 'You']].map(([k, ic, l]) => `<button data-kind="${k}" class="${s.kind === k ? 'on' : ''}">${icon(ic)}${l}</button>`).join('')}</div>
         <div>${s.kind === 'bot' ? `<select class="field" data-f="persona">${Object.entries(E.PERSONAS).map(([k, v]) => `<option value="${k}" ${s.persona === k ? 'selected' : ''}>${v.label}: ${v.blurb}</option>`).join('')}</select>`
-          : s.kind === 'llm' ? `<input class="field" data-f="model" list="models" value="${esc(s.model || '')}" placeholder="provider:model, e.g. openrouter:openai/gpt-5-mini">`
+          : s.kind === 'llm' ? llmPick(s)
           : `<div style="color:var(--dim);font-size:12.5px;padding:0 4px">You write messages and give orders. Other rulers' secrets stay hidden until the end.</div>`}</div>
         <button class="rm" title="Remove" ${st.seats.length <= 2 ? 'disabled style="opacity:.3"' : ''}>${icon('x')}</button></div>`).join('');
       $('#add-seat', back).style.display = st.seats.length >= 6 ? 'none' : '';
@@ -803,11 +831,32 @@
           if (k === 'human') st.seats.forEach(x => { if (x.kind === 'human') { x.kind = 'bot'; x.persona = x.persona || 'opportunist'; } });
           st.seats[i].kind = k;
           if (k === 'bot' && !st.seats[i].persona) st.seats[i].persona = E.BOT_PERSONAS[i % 6];
-          if (k === 'llm' && !st.seats[i].model) st.seats[i].model = 'openrouter:openai/gpt-5-mini';
+          if (k === 'llm' && !st.seats[i].model) { const p = defaultProvider(); st.seats[i].model = `${p}:${LLM.PROVIDERS[p].models[0]}`; }
           draw();
         }));
         const f = $('[data-f]', row);
         if (f) f.addEventListener('input', () => { st.seats[i][f.dataset.f] = f.value.trim(); drawKeys(); });
+        const pv = $('[data-prov]', row), mi = $('[data-model]', row);
+        if (pv) pv.addEventListener('change', () => {
+          const p = pv.value, P = LLM.PROVIDERS[p];
+          // Keep the model when the new provider lists it (also across "anthropic/x" vs "x" naming), else its first suggestion.
+          const cur = mi.value.trim(), bare = cur.split('/').pop();
+          const m = P.models.find(x => x === cur || x.split('/').pop() === bare) || P.models[0];
+          st.seats[i].model = `${p}:${m}`;
+          draw();
+        });
+        if (mi) mi.addEventListener('input', () => {
+          const v = mi.value.trim(), c = v.indexOf(':');
+          if (c > 0 && LLM.PROVIDERS[v.slice(0, c)]) { // a pasted "provider:model" ref switches the provider too
+            st.seats[i].model = v;
+            draw();
+            const n = $(`.seat[data-i="${i}"] [data-model]`, back);
+            if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); }
+            return;
+          }
+          st.seats[i].model = pv.value ? `${pv.value}:${v}` : v;
+          drawKeys();
+        });
         $('.rm', row).addEventListener('click', () => { if (st.seats.length > 2) { st.seats.splice(i, 1); draw(); } });
       });
       $('#opt-rounds', back).value = String(st.rounds || 12);
@@ -825,6 +874,8 @@
         return `<div class="keyrow"><div class="kname">${esc(pv.label)}<small>${esc(pv.blurb.split('.')[0])}</small></div><input class="field" type="password" data-key="${p}" value="${esc(S.keys[p] || '')}" placeholder="Paste your ${esc(pv.label)} key" autocomplete="off"><a href="${pv.keys}" target="_blank" rel="noopener">Get a key</a></div>`;
       }).join('');
       $$('[data-key]', back).forEach(inp => inp.addEventListener('input', () => { S.keys[inp.dataset.key] = inp.value.trim(); LLM.saveSettings(S); note(); }));
+      // Refresh the ✓ marks in the provider menus once a key is entered.
+      $$('[data-key]', back).forEach(inp => inp.addEventListener('change', () => $$('[data-prov]', back).forEach(sel => { const v = sel.value; if (v) sel.innerHTML = provOptions(v); })));
       $$('[data-base]', back).forEach(inp => inp.addEventListener('input', () => { S.customBase = inp.value.trim(); LLM.saveSettings(S); }));
       note();
     };

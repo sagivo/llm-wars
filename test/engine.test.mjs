@@ -1,4 +1,4 @@
-// Headless acceptance tests for the pure engine. Run: node test/engine.test.mjs
+// Headless tests for the pure engine. Run: node test/engine.test.mjs
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 const require = createRequire(import.meta.url);
@@ -9,159 +9,209 @@ function check(name, cond, extra) {
   if (cond) { pass++; console.log('  \x1b[32m✓\x1b[0m ' + name); }
   else { fail++; console.log('  \x1b[31m✗\x1b[0m ' + name + (extra ? '  — ' + extra : '')); }
 }
-const count = (w, type) => w.events.filter(e => e.type === type).length;
-async function run(w, n) { for (let i = 0; i < n && !w.over; i++) await E.runTick(w); return w; }
-const base = { width: 8, height: 8, playerCount: 4, endMode: 'open' };
+const bots = n => Array.from({ length: n }, (_, i) => ({ name: E.BOT_NAMES[i], kind: 'bot', persona: E.BOT_PERSONAS[i % 6] }));
+function playBots(seed, n, opts) {
+  const s = E.createGame(Object.assign({ seed, players: bots(n) }, opts || {}));
+  while (!s.winner) {
+    E.beginRound(s);
+    const talks = {}; for (const p of s.players) if (p.alive) talks[p.id] = E.validateTalk(s, p.id, E.mockTalk(s, p.id));
+    E.applyTalk(s, talks);
+    const orders = {}; for (const p of s.players) if (p.alive) orders[p.id] = E.mockOrders(s, p.id).moves;
+    E.applyOrders(s, orders);
+    if (s.round > 100) break;
+  }
+  return s;
+}
+// a blank board for hand-built scenarios: everything neutral with 0 troops
+function board(seed, n) {
+  const s = E.createGame({ seed: seed || 5, players: bots(n || 3) });
+  s.own.fill(-1); s.troops.fill(0);
+  s.map.terr.forEach(t => { t.capitalOf = -1; t.rich = false; });
+  s.players.forEach(p => { p.capital = -1; });
+  return s;
+}
+// find a path a-b-c of territories, and park every ruler's capital far away from it
+function chain(s) {
+  for (const b of s.map.terr) for (const a of b.adj) for (const c of b.adj) if (a !== c) {
+    const near = new Set([a, b.id, c, ...s.map.terr[a].adj, ...b.adj, ...s.map.terr[c].adj]);
+    const far = s.map.terr.filter(t => !near.has(t.id)).map(t => t.id);
+    if (far.length < s.players.length) continue;
+    s.players.forEach((p, i) => { if (p.capital < 0) setCap(s, i, far[i]); });
+    return [a, b.id, c];
+  }
+}
+function setCap(s, pid, t) { s.players[pid].capital = t; s.map.terr[t].capitalOf = pid; s.own[t] = pid; }
+function moveCap(s, pid, t) { const old = s.players[pid].capital; if (old >= 0) { s.map.terr[old].capitalOf = -1; s.own[old] = -1; } setCap(s, pid, t); }
 
-console.log('LLM Wars engine acceptance');
+console.log('LLM Wars engine');
 
-// purity: engine block is marker-delimited and touches no DOM/network
 const src = readFileSync(new URL('../js/engine.js', import.meta.url), 'utf8');
 const block = src.slice(src.indexOf('/*ENGINE-BEGIN*/'), src.indexOf('/*ENGINE-END*/'));
-check('engine is marker-delimited and pure (no document/window/fetch)', block.length > 1000 && !/\b(document|window|fetch|localStorage|XMLHttpRequest)\b/.test(block));
+check('engine block is pure (no DOM, network or storage)', block.length > 1000 && !/\b(document|window|fetch|localStorage|XMLHttpRequest)\b/.test(block));
 
-// 1
-const w = E.createWorld(base, 42);
-check('1. 4-player 8x8 match spawns 4 kingdoms with 1 cell each', w.kingdoms.length === 4 && w.kingdoms.every(k => E.ownedCells(w, k.id).length === 1));
-// 2
-await run(w, 100);
-check('2. 100 ticks produce 101 snapshots', w.snapshots.length === 101, `got ${w.snapshots.length}`);
-// 3
-const acts = w.events.filter(e => e.type === 'Act');
-check('3a. at least one harvest and one claim', acts.some(e => e.act === 'harvest') && acts.some(e => e.act === 'claim'));
-check('3b. at most 10 ActRejected', count(w, 'ActRejected') <= 10, `got ${count(w, 'ActRejected')}`);
-check('3c. at least 10 Dawn events', count(w, 'Dawn') >= 10, `got ${count(w, 'Dawn')}`);
-// 4
-const C = w.config;
-let bad = null;
-for (const s of w.snapshots) for (const k of s.kingdoms) {
-  if (k.food < 0 || k.food > C.foodCap) bad = `food ${k.food}`;
-  if (k.army < 0 || k.army > Math.min(C.armyCap, Math.max(k.pop, 1))) bad = `army ${k.army} pop ${k.pop}`;
-  if (k.stamina < 0 || k.stamina > C.staminaCap) bad = `stamina ${k.stamina}`;
-  const gsum = k.armyGroups.reduce((a, g) => a + g.size, 0);
-  if (gsum !== k.army) bad = `groups ${gsum} != army ${k.army}`;
-}
-check('4. invariants hold in every snapshot (food, army, stamina, groups)', !bad, bad);
-// 5
-check('5. at least one Bulletin and one Letter', count(w, 'Bulletin') > 0 && count(w, 'Letter') > 0);
-// 6
-const w2 = await run(E.createWorld(base, 42), 100);
-const sig = x => JSON.stringify(x.kingdoms.map(k => [k.food, k.pop, k.army]));
-check('6. determinism: same seed, same outcome and event count', sig(w) === sig(w2) && w.events.length === w2.events.length);
-check('6b. determinism: byte-identical final snapshot', JSON.stringify(w.snapshots.at(-1)) === JSON.stringify(w2.snapshots.at(-1)));
-
-// 7 forced raid
-{
-  const f = E.createWorld({ width: 8, height: 8, playerCount: 2, endMode: 'open' }, 5);
-  const A = f.kingdoms[0], B = f.kingdoms[1];
-  const n = E.neighbors(f, A.capital.x, A.capital.y)[0];
-  n.owner = B.id; n.houses = 0; n.shield = 0;
-  A.stamina = 5;
-  E.normalizeArmyGroups(f, A);
-  A.armyGroups[0].size = 3; A.army = 3; A.pop = 4;
-  const ok = E.execute(f, A, { act: 'raid', target: B.id, mode: 'conquer' });
-  check('7. forced raid emits a Combat event', ok && count(f, 'Combat') === 1);
-}
-// 8 drought
-{
-  const f = E.createWorld(base, 9);
-  for (const c of f.cells) if (c.terrain === 'field') c.crop = 2;
-  E.inject(f, 'drought', { x0: 6, y0: 6, x1: 1, y1: 1 }); // wraps
-  const inRect = c => (c.x >= 6 || c.x <= 1) && (c.y >= 6 || c.y <= 1);
-  check('8. drought zeroes every crop in its (wrapped) rectangle', f.cells.filter(inRect).every(c => c.crop === 0) && f.cells.some(c => !inRect(c) && c.crop === 2));
-}
-// 9 curfew
-{
-  const f = E.createWorld({ width: 8, height: 8, playerCount: 2, endMode: 'open' }, 5);
-  const A = f.kingdoms[0], B = f.kingdoms[1];
-  E.neighbors(f, A.capital.x, A.capital.y)[0].owner = B.id;
-  const before = E.legalActions(f, A).some(a => a.act === 'raid');
-  E.inject(f, 'curfew', { ticks: 10 });
-  const after = E.legalActions(f, A).some(a => a.act === 'raid');
-  check('9. curfew removes raid from legal actions', before && !after);
-}
-// 10 radio silence
-{
-  const f = E.createWorld(base, 11);
-  E.inject(f, 'radio_silence', { ticks: 20 });
-  const n0 = count(f, 'Bulletin');
-  await run(f, 20);
-  const n1 = count(f, 'Bulletin');
-  await run(f, 20);
-  check('10. radio silence suppresses all Bulletins while active', n1 === n0 && count(f, 'Bulletin') > n1);
-}
-// 11 selective mute
-{
-  const f = E.createWorld(base, 11);
-  E.inject(f, 'mute', { k: 1, ticks: 40 });
-  await run(f, 40);
-  const b = f.events.filter(e => e.type === 'Bulletin');
-  check('11. mute suppresses only that kingdom\'s Bulletins', !b.some(e => e.k === 1) && b.some(e => e.k !== 1));
-}
-// 12 cache drop
-{
-  const f = E.createWorld(base, 13);
-  const c = f.cells.find(c => c.owner == null && c.terrain !== 'field');
-  E.inject(f, 'cache_drop', { x: c.x, y: c.y });
-  const ev = f.events.at(-1);
-  check('12. cache drop makes a ripe field and emits Control/cache_drop', c.terrain === 'field' && c.crop === 3 && ev.type === 'Control' && ev.action === 'cache_drop');
-}
-// 13 trade + honor
-{
-  const f = E.createWorld({ width: 8, height: 8, playerCount: 2, endMode: 'open' }, 5);
-  const A = f.kingdoms[0], B = f.kingdoms[1];
-  E.neighbors(f, A.capital.x, A.capital.y)[0].owner = B.id;
-  A.metal = 6; A.food = 6; B.food = 6; B.metal = 6;
-  E.execute(f, A, { act: 'trade_offer', target: B.id, give: { metal: 2 }, get: { food: 2 } });
-  const t0 = count(f, 'Transfer');
-  E.execute(f, B, { act: 'honor', target: A.id });
-  check('13. trade offer + honor moves resources both ways', count(f, 'Transfer') - t0 === 2 && A.metal === 4 && A.food === 8 && B.metal === 8 && B.food === 4);
-}
-// 14 truncation
-check('14. sentence truncation', E.truncateSentences('One. Two! Three? Four.', 2) === 'One. Two!');
-// 15 dominion
-{
-  const f = E.createWorld({ width: 8, height: 8, playerCount: 4, endMode: 'dominion', dominionPct: 25 }, 3);
-  f.cells.slice(0, 16).forEach(c => { c.owner = 2; });
-  E.checkVictory(f);
-  check('15. dominion victory triggers at dominionPct', f.over && f.winner === 2 && f.how === 'dominion');
-}
-// extra A: serialization round trip
-{
-  const f = await run(E.createWorld({ width: 12, height: 10, playerCount: 4, endMode: 'timed' }, 77), 60);
-  const payload = JSON.parse(JSON.stringify({ format: 'llmwars.match', config: f.config, seed: f.seed, events: f.events, snapshots: f.snapshots }));
-  const last = payload.snapshots.at(-1);
-  const r = E.restore(last, payload.config, payload.seed, payload.events);
-  const ok1 = E.validateSnapshot(last, E.normalizeConfig(payload.config)) && JSON.stringify(E.snapshot(r)) === JSON.stringify(last);
-  // continuing a restored world must match continuing the original
-  await run(f, 20); await run(r, 20);
-  check('A. export → reload → replay restores identical state and continues identically', ok1 && JSON.stringify(f.snapshots.at(-1)) === JSON.stringify(r.snapshots.at(-1)));
-}
-// extra B: supply line at freeLand boundary
-{
-  const f = E.createWorld({ width: 16, height: 16, playerCount: 2, endMode: 'open', freeLand: 18, supplyPerTiles: 6 }, 4);
-  const k = f.kingdoms[0];
-  check('B. supply-line food formula at the freeLand boundary', E.dawnNeeds(f, k, 18).supply === 0 && E.dawnNeeds(f, k, 19).supply === 1 && E.dawnNeeds(f, k, 24).supply === 1 && E.dawnNeeds(f, k, 25).supply === 2);
-}
-// extra C: LLM output parsing is forgiving but strict on legality
-{
-  const f = E.createWorld(base, 42);
-  const k = f.kingdoms[0];
-  const legal = E.legalActions(f, k);
-  const parsed = E.parseJSONLoose('Sure!\n```json\n{"act":"rest","note":"wait",}\n```');
-  let threw = false; try { E.validateDecision(f, k, { act: 'raid', target: 3 }, legal.filter(a => a.act !== 'raid')); } catch { threw = true; }
-  const talk = E.validateTalk(f, k, { bulletin: 'Hi.', letters: [{ to: '#2', text: 'yo' }], pacts: [{ to: 3, kind: 'peace' }] });
-  check('C. parser strips fences/trailing commas; illegal acts throw; #n ids map to 0-based', parsed.act === 'rest' && threw && talk.letters[0].to === 1 && talk.pacts[0].to === 2);
-}
-// extra D: every mode terminates by maxDays
-{
-  let ok = true;
-  for (const endMode of ['timed', 'dominion', 'last_stand']) {
-    const f = E.createWorld({ width: 16, height: 12, playerCount: 5, endMode, maxDays: 10 }, 21);
-    await run(f, 10 * f.config.ticksPerDay + 1);
-    ok = ok && f.over;
+// ── map generation
+let mapOk = true, why = '';
+for (let seed = 1; seed <= 40 && mapOk; seed++) for (const n of [2, 3, 4, 5, 6]) {
+  const s = E.createGame({ seed, players: bots(n) });
+  const N = s.map.terr.length;
+  if (N !== n * 4 + 2) { mapOk = false; why = `seed ${seed} n ${n}: ${N} territories`; break; }
+  for (const t of s.map.terr) {
+    if (t.poly.length < 3) { mapOk = false; why = 'degenerate polygon'; }
+    for (const a of t.adj) if (!s.map.terr[a].adj.includes(t.id)) { mapOk = false; why = 'asymmetric adjacency'; }
   }
-  check('D. timed/dominion/last_stand all end by maxDays', ok);
+  const d = E.bfsDist(s.map, 0);
+  if (d.some(x => x === Infinity)) { mapOk = false; why = `seed ${seed} n ${n}: disconnected`; }
+  const caps = s.players.map(p => p.capital);
+  if (new Set(caps).size !== n) { mapOk = false; why = 'shared capital'; }
+}
+check('maps: right size, symmetric adjacency, connected, distinct capitals (200 maps)', mapOk, why);
+
+const s0 = E.createGame({ seed: 9, players: bots(4) });
+check('start: each ruler holds only its capital with 6 troops', s0.players.every(p => E.territoriesOf(s0, p.id).length === 1 && s0.troops[p.capital] === 6));
+check('start: win line is half the island', s0.winCount === Math.ceil(s0.map.terr.length * 0.5));
+
+// ── growth
+{
+  const s = E.createGame({ seed: 9, players: bots(4) });
+  s.round = 2;
+  const t = s.map.terr.find(x => x.rich && s.own[x.id] < 0).id;
+  s.own[t] = 0; s.troops[t] = 1;
+  const cap = s.players[0].capital, before = s.troops[cap];
+  const neutral = s.map.terr.find(x => s.own[x.id] < 0).id, nb = s.troops[neutral];
+  E.beginRound(s);
+  check('growth: capital +3, rich +2, neutral +0', s.troops[cap] === before + 3 && s.troops[t] === 3 && s.troops[neutral] === nb);
+}
+
+// ── combat
+{
+  const s = board(); const [a, b] = chain(s);
+  s.own[a] = 0; s.troops[a] = 10; s.own[b] = 1; s.troops[b] = 4;
+  const ev = E.applyOrders(s, { 0: [{ from: a, to: b, troops: 7 }] });
+  const bt = ev.find(e => e.type === 'battle');
+  check('battle: biggest army wins and loses the runner-up\'s count', s.own[b] === 0 && s.troops[b] === 3 && s.troops[a] === 3 && bt.captured);
+}
+{
+  const s = board(); const [a, b] = chain(s);
+  s.own[a] = 0; s.troops[a] = 5; s.own[b] = 1; s.troops[b] = 5;
+  E.applyOrders(s, { 0: [{ from: a, to: b, troops: 5 }] });
+  check('battle: a tie leaves the defender in place with 0 troops', s.own[b] === 1 && s.troops[b] === 0 && s.troops[a] === 0);
+}
+{
+  const s = board(); const [a, b] = chain(s);
+  s.own[a] = 0; s.troops[a] = 8; moveCap(s, 1, b); s.troops[b] = 4;
+  E.applyOrders(s, { 0: [{ from: a, to: b, troops: 7 }] });
+  check('battle: capitals defend with +3 (7 vs 4+3 holds)', s.own[b] === 1 && s.troops[b] === 0);
+}
+{
+  const s = board(); const [a, b, c] = chain(s);
+  s.own[a] = 0; s.troops[a] = 9; s.own[c] = 2; s.troops[c] = 6; s.own[b] = -1; s.troops[b] = 2;
+  const ev = E.applyOrders(s, { 0: [{ from: a, to: b, troops: 9 }], 2: [{ from: c, to: b, troops: 6 }] });
+  const bt = ev.find(e => e.type === 'battle');
+  check('battle: three-way fight, largest wins minus second largest', s.own[b] === 0 && s.troops[b] === 3 && bt.forces.length === 3);
+}
+{
+  const s = board(); const [a, b] = chain(s);
+  s.own[a] = 0; s.troops[a] = 8; s.own[b] = 1; s.troops[b] = 5;
+  const ev = E.applyOrders(s, { 0: [{ from: a, to: b, troops: 8 }], 1: [{ from: b, to: a, troops: 5 }] });
+  const cl = ev.find(e => e.type === 'clash');
+  check('clash: armies crossing one border fight there first', cl && cl.winner === 0 && cl.left === 3 && s.own[b] === 0 && s.troops[b] === 3 && s.own[a] === 0 && s.troops[a] === 0);
+}
+{
+  const s = board(); const [a, b, c] = chain(s);
+  s.own[a] = 0; s.troops[a] = 4; s.own[b] = 0; s.troops[b] = 1; s.own[c] = 1; s.troops[c] = 4;
+  E.applyOrders(s, { 0: [{ from: a, to: b, troops: 4 }], 1: [{ from: c, to: b, troops: 4 }] });
+  check('reinforcements arriving the same turn count for the defender', s.own[b] === 0 && s.troops[b] === 1);
+}
+{
+  const s = board(); const [a, b, c] = chain(s);
+  moveCap(s, 0, a); s.troops[a] = 12; moveCap(s, 1, b); s.troops[b] = 2;
+  const far = s.map.terr.find(t => t.id !== a && t.id !== b && t.id !== c && !t.adj.includes(a) && s.own[t.id] < 0).id;
+  s.own[far] = 1; s.troops[far] = 3;
+  const ev = E.applyOrders(s, { 0: [{ from: a, to: b, troops: 12 }] });
+  const el = ev.find(e => e.type === 'eliminated');
+  check('taking a capital eliminates the ruler and hands over its empire', el && el.pid === 1 && el.heir === 0 && !s.players[1].alive && s.own[far] === 0 && s.troops[far] === 3);
+}
+
+// ── diplomacy
+{
+  const s = E.createGame({ seed: 3, players: bots(3) });
+  E.beginRound(s);
+  const ev = E.applyTalk(s, { 0: { ally: [1] }, 1: { ally: [0] }, 2: {} });
+  check('alliance: mutual offers in one round form an alliance', s.allied[0][1] && s.allied[1][0] && ev.some(e => e.type === 'allianceFormed'));
+}
+{
+  const s = E.createGame({ seed: 3, players: bots(3) });
+  E.beginRound(s);
+  E.applyTalk(s, { 0: { ally: [2] } });
+  check('alliance: a one-sided offer stays pending', !s.allied[0][2] && s.proposals[0].includes(2));
+  E.applyOrders(s, {});
+  E.beginRound(s);
+  E.applyTalk(s, { 2: { ally: [0] } });
+  check('alliance: answering last round\'s offer forms it', s.allied[0][2]);
+}
+{
+  const s = board(); const [a, b] = chain(s);
+  s.own[a] = 0; s.troops[a] = 9; s.own[b] = 1; s.troops[b] = 2;
+  s.allied[0][1] = s.allied[1][0] = true;
+  s.messages.push({ id: 0, round: s.round, from: 0, to: 1, text: 'You can trust me.' });
+  const ev = E.applyOrders(s, { 0: [{ from: a, to: b, troops: 9 }] });
+  check('betrayal: attacking an ally is flagged and ends the alliance', ev.some(e => e.type === 'betrayal' && e.pid === 0 && e.victim === 1) && !s.allied[0][1] && s.players[0].stats.betrayals === 1);
+  check('two-faced: a whisper followed by an attack is stamped', ev.some(e => e.type === 'twoFaced') && s.messages[0].struck === true);
+}
+{
+  const s = board(); const [a, b] = chain(s);
+  s.own[a] = 0; s.troops[a] = 9; s.own[b] = 1; s.troops[b] = 2;
+  s.allied[0][1] = s.allied[1][0] = true;
+  E.applyTalk(s, { 0: { break: [1] } });
+  const ev = E.applyOrders(s, { 0: [{ from: a, to: b, troops: 9 }] });
+  check('openly breaking an alliance first is not a betrayal', !ev.some(e => e.type === 'betrayal'));
+}
+
+// ── parsing and validation
+{
+  const obj = E.parseJSONLoose('Sure!\n```json\n{"thought": "go", "moves": [{"from": "T1", "to": "T2", "troops": 3},]}\n```');
+  check('parser: handles prose, code fences and trailing commas', obj.moves.length === 1 && obj.thought === 'go');
+  const s = E.createGame({ seed: 4, players: bots(3) });
+  const cap = s.players[0].capital, nb = s.map.terr[cap].adj;
+  const other = s.players[1].capital;
+  const v = E.validateOrders(s, 0, { moves: [
+    { from: 'T' + (cap + 1), to: 'T' + (nb[0] + 1), troops: 4 },
+    { from: s.map.terr[cap].name, to: nb[1] + 1, troops: 99 },
+    { from: 'T' + (other + 1), to: 'T' + (s.map.terr[other].adj[0] + 1), troops: 1 },
+    { from: 'T' + (cap + 1), to: 'T' + (nb[0] + 1), troops: 1 },
+  ] });
+  check('orders: ids or names accepted, troops clamped, foreign land rejected', v.moves.length === 2 && v.moves[1].troops === 2 && v.warnings.length >= 2, JSON.stringify(v));
+  const t = E.validateTalk(s, 0, { public: 'x'.repeat(400), private: [{ to: 'P2', text: 'hi' }, { to: s.players[2].name, text: 'yo' }, { to: 'P3', text: 'third' }], ally: ['P2', 'P1'], break: [] });
+  check('talk: messages trimmed, two private max, self-alliance dropped', t.public.length <= 220 && t.private.length === 2 && t.ally.length === 1 && t.ally[0] === 1);
+}
+
+// ── prompts
+{
+  const s = E.createGame({ seed: 4, players: bots(4) });
+  E.beginRound(s);
+  const tp = E.buildTalkPrompt(s, 0);
+  check('talk prompt explains the rules, map and JSON shape', /RULES/.test(tp.system) && /MAP/.test(tp.user) && /"public"/.test(tp.user) && /\[YOU\]/.test(tp.user));
+  E.applyTalk(s, {});
+  const op = E.buildOrdersPrompt(s, 0);
+  check('orders prompt lists reachable territories and the JSON shape', /can reach/.test(op.user) && /"moves"/.test(op.user));
+}
+
+// ── whole games
+{
+  let ok = true, msg = '', elims = 0, betrayals = 0;
+  for (let seed = 1; seed <= 50; seed++) {
+    const n = 2 + (seed % 5);
+    const s = playBots(seed, n);
+    if (!s.winner || s.round - 1 > s.maxRounds) { ok = false; msg = `seed ${seed}: no winner by round ${s.round}`; break; }
+    elims += s.players.filter(p => !p.alive).length;
+    betrayals += s.players.reduce((a, p) => a + p.stats.betrayals, 0);
+  }
+  check('50 bot games (2 to 6 rulers) all end with a winner on time', ok, msg);
+  check('bot games have drama: eliminations and betrayals happen', elims > 20 && betrayals > 10, `elims ${elims}, betrayals ${betrayals}`);
+}
+{
+  const a = playBots(77, 5), b = playBots(77, 5);
+  check('determinism: same seed, same game', JSON.stringify(a.history) === JSON.stringify(b.history) && JSON.stringify(a.messages) === JSON.stringify(b.messages));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

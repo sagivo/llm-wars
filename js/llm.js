@@ -42,7 +42,7 @@
     set(k, v) { try { localStorage.setItem('llmwars.' + k, JSON.stringify(v)); return true; } catch { return false; } },
   };
   function settings() {
-    return Object.assign({ keys: {}, customBase: 'http://localhost:11434/v1', proxyUrl: '/api/chat', timeoutSec: 25, forceProxy: false, analystModel: '' }, store.get('settings', {}));
+    return Object.assign({ keys: {}, customBase: 'http://localhost:11434/v1', proxyUrl: '/api/chat', timeoutSec: 45, forceProxy: false, analystModel: '' }, store.get('settings', {}));
   }
   function saveSettings(s) { store.set('settings', s); }
 
@@ -187,46 +187,10 @@
     return res;
   }
 
-  /* Thinkers the engine calls. hooks: { start(k, phase), end(k, phase, info), usage(k, res) } */
-  function makeThinkers(hooks) {
-    hooks = hooks || {};
-    const S = () => settings();
-    function account(w, k, res, failed) {
-      k.usage.calls++; if (failed) k.usage.fails++;
-      if (res) { k.usage.inTok += res.inTok || 0; k.usage.outTok += res.outTok || 0; k.usage.cost += res.cost || 0; k.usage.ms += res.ms || 0; }
-      if (hooks.usage) hooks.usage(k, res);
-    }
-    async function run(w, k, phase) {
-      const ref = phase === 'A' ? k.talkModel : k.actModel;
-      if (!ref || ref === 'mock') return phase === 'A' ? Engine.mockPhaseA(w, k) : Engine.mockPhaseB(w, k);
-      const legal = phase === 'B' ? Engine.legalActions(w, k) : null;
-      const prompt = phase === 'A' ? Engine.buildPhaseAPrompt(w, k) : Engine.buildPhaseBPrompt(w, k, legal);
-      if (hooks.start) hooks.start(k, phase);
-      let res = null;
-      try {
-        res = await chat(ref, prompt.system, prompt.user, { maxTokens: phase === 'A' ? 700 : 400, timeoutSec: S().timeoutSec });
-        let obj;
-        try { obj = Engine.parseJSONLoose(res.text); } catch (e) { throw Object.assign(new Error('unparseable reply: ' + e.message), { code: 'bad_json' }); }
-        const out = phase === 'A' ? Engine.validateTalk(w, k, obj) : Engine.validateDecision(w, k, obj, legal);
-        if (phase === 'B') out.by = ref;
-        k.lastThinkBy = ref;
-        account(w, k, res, false);
-        if (hooks.end) hooks.end(k, phase, { ok: true, raw: res.text, ms: res.ms });
-        return out;
-      } catch (e) {
-        if (!e.code) e.code = /illegal|target|unknown action|no such offer/.test(e.message) ? 'illegal' : 'error';
-        account(w, k, res, true);
-        if (hooks.end) hooks.end(k, phase, { ok: false, error: e.message, code: e.code, raw: res && res.text });
-        throw e; // engine emits ThinkFailure and falls back to the mock for this call
-      }
-    }
-    return { phaseA: (w, k) => run(w, k, 'A'), phaseB: (w, k) => run(w, k, 'B') };
-  }
-
   async function testModel(ref) {
     const r = await chat(ref, 'Reply with ONLY this JSON: {"ok": true, "model": "<your model name>"}', 'ping', { maxTokens: 200, timeoutSec: 30 });
     return r;
   }
 
-  window.LLM = { PROVIDERS, priceOf, settings, saveSettings, store, parseRef, shortName, labOf, chat, makeThinkers, testModel, proxyAvailable };
+  window.LLM = { PROVIDERS, priceOf, settings, saveSettings, store, parseRef, shortName, labOf, chat, testModel, proxyAvailable };
 })();

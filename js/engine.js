@@ -526,8 +526,9 @@
     const lc = landCounts(s);
     if (alive.length === 1) return { pid: alive[0].id, reason: 'last' };
     if (alive.length === 0) return { pid: -1, reason: 'none' };
-    const dom = alive.filter(p => lc[p.id] >= s.winCount).sort((a, b) => lc[b.id] - lc[a.id])[0];
-    if (dom) return { pid: dom.id, reason: 'dominion' };
+    // dominion: hold the win line AND strictly more land than anyone else (a tie at the line plays on)
+    const top = alive.slice().sort((a, b) => lc[b.id] - lc[a.id]);
+    if (lc[top[0].id] >= s.winCount && lc[top[0].id] > lc[top[1].id]) return { pid: top[0].id, reason: 'dominion' };
     if (s.round > s.maxRounds) return { pid: rankings(s)[0], reason: 'time' };
     return null;
   }
@@ -569,7 +570,7 @@
       `- Capitals defend with +${CAPITAL_DEFENSE} and grow +${CAPITAL_GROWTH} troops per round. Rich territories (★) grow +${RICH_GROWTH}. Every other territory you own grows +1. Neutral land never grows.`,
       `- Capture an enemy CAPITAL and you absorb their whole empire. Lose your own capital and you are eliminated.`,
       `- Alliances form when two rulers offer an alliance to each other (same round, or answering last round's offer). Attacking an ally is allowed but breaks the alliance and is announced to everyone as a BETRAYAL.`,
-      `- You win by holding ${s.winCount} of ${N} territories, by being the last ruler standing, or by holding the most territories after round ${s.maxRounds}.`,
+      `- You win by holding at least ${s.winCount} of ${N} territories and more than any rival, by being the last ruler standing, or by holding the most territories after round ${s.maxRounds}.`,
     ].join('\n');
   }
   function systemPrompt(s, pid) {

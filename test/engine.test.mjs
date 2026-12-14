@@ -167,6 +167,18 @@ check('start: win line is half the island', s0.winCount === Math.ceil(s0.map.ter
   check('openly breaking an alliance first is not a betrayal', !ev.some(e => e.type === 'betrayal'));
 }
 
+// ── victory
+{
+  const s = E.createGame({ seed: 8, players: bots(2), territories: 10 });
+  s.own = s.own.map((_, i) => (i < 5 ? 0 : 1));
+  s.players[0].capital = 0; s.map.terr.forEach(t => { t.capitalOf = -1; }); s.map.terr[0].capitalOf = 0;
+  s.players[1].capital = 9; s.map.terr[9].capitalOf = 1;
+  check('victory: a tie on the win line does not end the game', E.checkVictory(s) === null);
+  s.own[5] = 0;
+  const w = E.checkVictory(s);
+  check('victory: holding half and leading wins', w && w.pid === 0 && w.reason === 'dominion');
+}
+
 // ── parsing and validation
 {
   const obj = E.parseJSONLoose('Sure!\n```json\n{"thought": "go", "moves": [{"from": "T1", "to": "T2", "troops": 3},]}\n```');

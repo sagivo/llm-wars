@@ -91,7 +91,7 @@
     const P = players.length;
     const per = setup.size === 'small' ? 3 : setup.size === 'large' ? 5 : 4;
     const seed = opts.seed || (Math.random() * 2 ** 31) >>> 0;
-    const g = E.createGame({ seed, players, maxRounds: setup.rounds || 12, territories: P * per + 2 });
+    const g = E.createGame({ seed, players, maxRounds: setup.rounds || 12, territories: P * per + (P === 2 ? 6 : 2) });
     App.g = g;
     App.usage = {}; App.fumbled = {}; App.lastPlan = {}; App.thinking.clear();
     App.humanPid = g.players.findIndex(p => p.kind === 'human');
@@ -232,12 +232,12 @@
       try { obj = E.parseJSONLoose(res.text); }
       catch (e) {
         // one retry: remind the model of the format
-        console.warn(`[${p.name}] unparseable reply:`, res.text);
+        console.warn(`[${p.name}] unparseable reply (stop: ${res.finish}):`, res.text);
         res = await LLM.chat(p.model, prompt.system, prompt.user + '\n\nIMPORTANT: Reply with ONLY the JSON object described above. No other text.', { maxTokens: phase === 'talk' ? 4000 : 3000, timeoutSec: Math.max(60, LLM.settings().timeoutSec || 0) });
         u.calls++; u.inTok += res.inTok || 0; u.outTok += res.outTok || 0; u.cost += res.cost || 0; u.ms += res.ms || 0;
         updateCost();
         guard(tk);
-        try { obj = E.parseJSONLoose(res.text); } catch (e2) { console.warn(`[${p.name}] unparseable reply (retry):`, res.text); throw new Error('reply was not valid JSON, twice'); }
+        try { obj = E.parseJSONLoose(res.text); } catch (e2) { console.warn(`[${p.name}] unparseable reply (retry, stop: ${res.finish}):`, res.text); throw new Error(res.finish === 'refusal' ? 'the provider\'s safety filter stopped the reply' : 'reply was not valid JSON, twice'); }
       }
       if (phase === 'talk') return E.validateTalk(g, pid, obj);
       const out = E.validateOrders(g, pid, obj);

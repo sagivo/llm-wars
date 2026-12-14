@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=6">
+<link rel="stylesheet" href="css/style.css?v=10">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -89,15 +89,16 @@
     </section>
 
     <aside class="side right">
+      <button class="sheet-handle" id="sheet-handle" aria-label="Open the war room"><i class="grip"></i><span class="sh-title">War room</span><span class="sh-peek" id="sheet-peek">Messages appear here</span></button>
       <div class="feed-head">
         <div class="feed-title">War room<span class="feed-sub">You see everything, including private messages</span></div>
         <div class="chips" id="filters">
-          <button data-f="all" class="on">All</button>
-          <button data-f="talk">Public</button>
-          <button data-f="private">Private</button>
-          <button data-f="thought">Plans</button>
-          <button data-f="war">War</button>
+          <button data-f="all" class="on">Everything</button>
+          <button data-f="talk">Talk</button>
+          <button data-f="secrets">Secrets</button>
+          <button data-f="war">Battles</button>
         </div>
+        <div class="follow-chip" id="follow-chip" hidden></div>
       </div>
       <div class="feed" id="feed"></div>
       <div class="typing" id="typing"></div>
@@ -128,9 +129,9 @@
   <div id="toasts"></div>
 </div>
 
-<script src="js/engine.js?v=6"></script>
-<script src="js/llm.js?v=6"></script>
-<script src="js/render.js?v=6"></script>
-<script src="js/ui.js?v=6"></script>
+<script src="js/engine.js?v=10"></script>
+<script src="js/llm.js?v=10"></script>
+<script src="js/render.js?v=10"></script>
+<script src="js/ui.js?v=10"></script>
 </body>
 </html>

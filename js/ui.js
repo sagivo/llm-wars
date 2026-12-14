@@ -59,8 +59,8 @@
     if (p.kind === 'bot') return (E.PERSONAS[p.persona] || {}).label + ' bot';
     return p.model;
   }
-  const avatar = (p, cls, crown) => `<div class="avatar ${cls || ''}" style="--pc:${p.color}">${crown ? `<svg class="crown"><use href="#i-crown"/></svg>` : ''}${esc(initials(p))}</div>`;
-  const pn = p => `<span class="pn" style="--c:${p.color}">${esc(p.name)}</span>`;
+  const avatar = (p, cls, crown) => `<div class="avatar ${cls || ''}" data-pid="${p.id}" style="--pc:${p.color}">${crown ? `<svg class="crown"><use href="#i-crown"/></svg>` : ''}${esc(initials(p))}</div>`;
+  const pn = p => `<span class="pn" data-pid="${p.id}" style="--c:${p.color}">${esc(p.name)}</span>`;
   const VERB = { takes: 'take', claims: 'claim', captures: 'capture', 'storms the capital': 'storm the capital', holds: 'hold', offers: 'offer', pushes: 'push', absorbs: 'absorb', attacks: 'attack', wins: 'win', 'is out': 'are out', 'openly ends its': 'openly end your', its: 'your' };
   const vb = (p, v) => (p && p.kind === 'human' ? (VERB[v] || v) : v);
 
@@ -93,7 +93,8 @@
     const seed = opts.seed || (Math.random() * 2 ** 31) >>> 0;
     const g = E.createGame({ seed, players, maxRounds: setup.rounds || 12, territories: P * per + (P === 2 ? 6 : 2) });
     App.g = g;
-    App.usage = {}; App.fumbled = {}; App.lastPlan = {}; App.thinking.clear();
+    App.usage = {}; App.fumbled = {}; App.lastPlan = {}; App.lastQuote = {}; App.thinking.clear();
+    setFollow(-1); closeSheet(); $('.side.right').classList.remove('composing');
     App.humanPid = g.players.findIndex(p => p.kind === 'human');
     App.human = null;
     App.lastMoves = [];
@@ -131,6 +132,7 @@
 
   async function playRound(tk) {
     const g = App.g, mv = App.mv;
+    const landBefore = E.landCounts(g);
     const growth = E.beginRound(g);
     setPhase('talk');
     $('#round-label').textContent = 'Round ' + g.round;
@@ -146,7 +148,7 @@
     guard(tk);
 
     // ── TALK ──
-    caption('Diplomacy', 'Everyone talks at once: public posts, private whispers, alliance offers');
+    caption(`Round ${g.round}: diplomacy`, 'Everyone is writing at the same time');
     const alive = g.players.filter(p => p.alive);
     const hold = App.humanPid >= 0 && g.players[App.humanPid].alive;
     const talks = {};
@@ -166,7 +168,7 @@
 
     // ── ORDERS ──
     setPhase('orders');
-    caption('Orders', 'Each ruler secretly gives up to 3 orders. All armies move at the same moment.');
+    caption('Secret orders', 'Each ruler picks up to 3 moves. All armies move at the same moment.');
     const orders = {};
     const thoughts = [];
     await Promise.all(alive.map(p => getOrders(p.id, tk).then(o => {
@@ -184,6 +186,7 @@
     await animateBattle(ev, tk);
     mv.syncFromState();
     renderPlayers();
+    feedRecap(g.round - 1, landBefore, E.landCounts(g));
     await wait(500);
   }
 
@@ -262,17 +265,18 @@
   // ───────────── reveals ─────────────
   async function revealTalk(pid, t, tk) {
     const g = App.g, mv = App.mv, p = g.players[pid];
-    if (t.public) {
-      mv.bubble(pid, t.public, { ttl: 4200 });
-      feedMsg(pid, -1, t.public, t.auto);
-      await wait(1300);
-    }
-    for (const pm of t.private) {
-      mv.envelope(p.capital, g.players[pm.to].capital, p.color, 950, true);
-      feedMsg(pid, pm.to, pm.text, t.auto);
-      await wait(650);
-    }
-    if (t.plan && t.plan !== App.lastPlan[pid]) { App.lastPlan[pid] = t.plan; feedThought(pid, t.plan, 'talk'); await wait(200); }
+    const to = t.private.map(m => m.to);
+    const busy = t.public || to.length;
+    if (busy) mv.spotlight(pid, to, 1700 + to.length * 350);
+    if (t.public) { mv.bubble(pid, t.public, { ttl: 4200 }); App.lastQuote[pid] = t.public; }
+    t.private.forEach((pm, i) => setTimeout(() => mv.envelope(p.capital, g.players[pm.to].capital, p.color, 950, true), (250 + i * 220) / Clock.speed));
+    const showPlan = !!t.plan && t.plan !== App.lastPlan[pid];
+    if (showPlan) App.lastPlan[pid] = t.plan;
+    feedTurn(pid, t, showPlan);
+    const names = to.map(q => g.players[q].name);
+    caption(p.name, to.length ? `${t.public ? 'speaks up, then whispers' : 'whispers'} to ${names.join(' and ')}` : t.public ? 'speaks to everyone' : 'stays silent');
+    renderPlayers();
+    await wait(busy ? 1500 + to.length * 350 : 350);
     guard(tk);
   }
   async function revealDiplomacy(tev, tk) {
@@ -287,7 +291,8 @@
         feedEv('ally', 'chain', `${pn(a)} and ${pn(b)} are now <b>allies</b>`, 'talk');
         mv.ring(a.capital, a.color); mv.ring(b.capital, b.color);
         renderPlayers();
-        await banner('alliance', 'New alliance', `${esc(a.name)} + ${esc(b.name)}`, '', 1300);
+        caption('New alliance', `${a.name} and ${b.name} shake hands`);
+        await banner('alliance mini', 'New alliance', `${esc(a.name)} + ${esc(b.name)}`, '', 1200);
       } else if (e.type === 'allianceBroken') {
         feedEv('broken', 'broken', `${pn(a)} ${vb(a, 'openly ends its')} alliance with ${pn(b)}`, 'talk');
         caption('Alliance over', `${a.name} breaks with ${b.name}`);
@@ -346,6 +351,12 @@
     const rest = battles.filter(b => b.defender >= 0).sort((a, b) => (a.capital - b.capital) || (a.captured - b.captured));
     if (neutral.length) {
       for (const e of neutral) showBattle(e, moves, true);
+      const claimed = neutral.filter(e => e.captured);
+      if (claimed.length) {
+        const by = {};
+        claimed.forEach(e => { (by[e.winner] = by[e.winner] || []).push(g.map.terr[e.tid].name); });
+        feedEv('capture', 'flag', `<b>Land grab:</b> ${Object.entries(by).map(([pid, ts]) => `${pn(g.players[pid])} ${vb(g.players[pid], 'claims')} ${esc(ts.join(', '))}`).join(' · ')}`, 'war');
+      }
       const caps = neutral.filter(e => e.captured);
       if (caps.length) {
         const by = {};
@@ -383,10 +394,7 @@
     } else mv.floater(t, 'HELD', '#BFE0FF');
     mv.setTroops(t, e.left, true);
     const vs = e.forces.map(f => `${f.pid >= 0 ? pn(g.players[f.pid]) : 'neutral'} ${f.troops}${f.def && e.bonus ? `<small>+${e.bonus}</small>` : ''}`).join(' vs ');
-    if (quick) {
-      if (e.captured) feedEv('capture', 'flag', `${pn(win)} ${vb(win, 'claims')} <b>${esc(T.name)}</b> <span class="vs">(${vs})</span>`, 'war');
-      return;
-    }
+    if (quick) return;
     if (e.captured) {
       feedEv('capture', e.capital ? 'crown' : 'flag', `${pn(win)} ${vb(win, e.capital ? 'storms the capital' : 'captures')} <b>${esc(T.name)}</b> from ${def ? pn(def) : 'neutral'} <span class="vs">(${vs})</span>`, 'war');
       caption(`${win.name} takes ${T.name}`, def ? `from ${def.name}, ${e.left} troops left standing` : `${e.left} troops left`);
@@ -440,6 +448,7 @@
         }).join('')}</div>
         <button class="primary-btn" id="c-send">${icon('send')}<span>Send and continue</span></button>`;
       box.hidden = false;
+      if (isPhone()) $('.side.right').classList.add('composing');
       $$('.c-allies button', box).forEach(b => b.addEventListener('click', () => {
         const q = +b.dataset.q;
         const allied = g.allied[pid][q];
@@ -457,6 +466,7 @@
         const ally = $$('.c-allies button.on', box).map(b => 'P' + (+b.dataset.q + 1));
         const brk = $$('.c-allies button.brk', box).map(b => 'P' + (+b.dataset.q + 1));
         box.hidden = true;
+        $('.side.right').classList.remove('composing');
         resolve(E.validateTalk(g, pid, { public: $('#c-pub').value, private: priv, ally, break: brk }));
       };
       $('#c-send').addEventListener('click', send);
@@ -468,7 +478,7 @@
     const g = App.g, mv = App.mv;
     return new Promise(resolve => {
       App.human = { pid, moves: [], resolve };
-      caption('Your orders', 'Click one of your territories, then a neighbor to send troops. Up to 3 moves.');
+      caption('Your orders', `${isPhone() ? 'Tap' : 'Click'} one of your territories, then a neighbor to send troops. Up to 3 moves.`);
       renderOrdersBar();
     });
   }
@@ -477,7 +487,7 @@
     const h = App.human, g = App.g, bar = $('#orders-bar');
     if (!h) { bar.hidden = true; return; }
     App.mv.planned = h.moves.map(m => ({ from: m.from, to: m.to, troops: m.troops, attack: g.own[m.to] !== h.pid }));
-    bar.innerHTML = `<div><div class="ob-title">Your orders · ${h.moves.length}/${E.MAX_MOVES}</div><div class="ob-hint">${h.moves.length >= E.MAX_MOVES ? 'That is the limit. End your turn.' : 'Click your land, then a neighbor.'}</div></div>
+    bar.innerHTML = `<div><div class="ob-title">Your orders · ${h.moves.length}/${E.MAX_MOVES}</div><div class="ob-hint">${h.moves.length >= E.MAX_MOVES ? 'That is the limit. End your turn.' : (isPhone() ? 'Tap your land, then a neighbor.' : 'Click your land, then a neighbor.')}</div></div>
       <div class="ob-moves">${h.moves.map((m, i) => `<span class="mchip">${esc(g.map.terr[m.from].name)} → ${esc(g.map.terr[m.to].name)} · ${m.troops}<button data-i="${i}" title="Remove">${icon('x')}</button></span>`).join('')}</div>
       <button class="primary-btn" id="ob-end">${icon('play')}<span>${h.moves.length ? 'End turn' : 'Hold position'}</span></button>`;
     bar.hidden = false;
@@ -553,7 +563,8 @@
       if (!p.alive) status = `<span class="pstatus out">OUT · R${p.out.round}</span>`;
       else if (App.thinking.has(p.id)) status = `<span class="pstatus think"><span class="dots"><i></i><i></i><i></i></span></span>`;
       else if (App.fumbled[p.id]) status = `<span class="pstatus fumble" title="Failed model calls (a stand-in bot played those turns)">${App.fumbled[p.id]} fumble${App.fumbled[p.id] > 1 ? 's' : ''}</span>`;
-      return `<div class="pcard ${!p.alive ? 'out' : ''} ${p.id === leader ? 'leader' : ''}" style="--pc:${p.color}" data-pid="${p.id}">
+      const quote = App.lastQuote && App.lastQuote[p.id];
+      return `<div class="pcard ${!p.alive ? 'out' : ''} ${p.id === leader ? 'leader' : ''} ${App.follow === p.id ? 'following' : ''}" style="--pc:${p.color}" data-pid="${p.id}" title="Click to follow ${esc(p.name)} in the war room">
         ${avatar(p, '', p.id === leader)}
         <div style="min-width:0">
           <div class="pname"><span class="nm">${esc(p.name)}</span>${p.kind === 'human' ? '<span class="pbadge-you">YOU</span>' : ''}${status}</div>
@@ -561,6 +572,8 @@
           <div class="pstats"><span title="Territories">${icon('flag')}<b>${lc[p.id]}</b></span><span title="Troops">${icon('swords')}<b>${tt[p.id]}</b></span>
             ${p.stats.betrayals ? `<span title="Betrayals committed" style="color:var(--red)">${icon('dagger')}<b style="color:var(--red)">${p.stats.betrayals}</b></span>` : ''}
             <span class="pallies" title="Allies">${allies.map(q => `<i style="--c:${q.color}" title="Allied with ${esc(q.name)}"></i>`).join('')}</span></div>
+          ${allies.length ? `<div class="pallies-row">${icon('chain')}<span>Allied with ${allies.map(q => `<b style="color:${q.color}">${esc(q.name)}</b>`).join(', ')}</span></div>` : ''}
+          ${quote && p.alive ? `<div class="pquote">“${esc(quote)}”</div>` : ''}
         </div></div>`;
     }).join('');
     const bar = $('#share-bar');
@@ -605,7 +618,10 @@
     d.className = 'f ' + cls + (secret ? ' secret' : '');
     if (kind) d.dataset.k = kind;
     d.innerHTML = html;
+    const pids = [...new Set([...d.querySelectorAll('[data-pid]')].map(x => x.dataset.pid))];
+    if (pids.length) d.dataset.pids = pids.join(' ');
     feed.appendChild(d);
+    updateSheetPeek(d);
     while (feed.children.length > 700) feed.firstChild.remove();
     if (near) feed.scrollTop = feed.scrollHeight;
     return d;
@@ -618,6 +634,28 @@
     const d = feedAdd(`${avatar(p, 'sm')}<div><div class="f-who">${pn(p)}${priv ? `<span class="to"><span class="lock">${icon('lock')}</span>to ${pn(g.players[to])}</span>` : ''}${auto ? '<span class="to" title="The model failed; a stand-in bot wrote this">· stand-in</span>' : ''}</div><div class="f-text">${esc(text)}</div></div>`,
       'f-msg' + (priv ? ' f-private' : ''), priv ? 'private' : 'talk', priv && isSecret(from, to));
     if (priv) d.dataset.key = `${g.round}|${from}|${to}`;
+  }
+  function feedTurn(pid, t, showPlan) {
+    const g = App.g, p = g.players[pid];
+    const rows = [];
+    if (t.public) rows.push(`<div class="t-pub">${esc(t.public)}</div>`);
+    for (const m of t.private) rows.push(`<div class="t-dm${isSecret(pid, m.to) ? ' secret' : ''}" data-key="${g.round}|${pid}|${m.to}"><div class="t-to">${icon('lock')}<span>private to</span> ${pn(g.players[m.to])}</div><div class="t-txt">${esc(m.text)}</div></div>`);
+    if (showPlan) rows.push(`<div class="t-plan${isSecret(pid, -2) ? ' secret' : ''}">${icon('brain')}<div><span class="t-plan-k">Secret plan</span> ${esc(t.plan)}</div></div>`);
+    if (!rows.length) rows.push(`<div class="t-quiet">Says nothing this round.</div>`);
+    const secret = t.private.length || showPlan;
+    const d = feedAdd(`<div class="t-head">${avatar(p, 'sm')}${pn(p)}${t.auto ? '<span class="t-tag" title="The model failed; a stand-in bot wrote this">stand-in</span>' : ''}</div><div class="t-body">${rows.join('')}</div>`,
+      'f-turn' + (secret ? ' has-secret' : ''), 'talk');
+    d.style.setProperty('--pc', p.color);
+  }
+  function feedRecap(round, before, after) {
+    const g = App.g;
+    const chips = E.rankings(g).map(id => {
+      const p = g.players[id], d = after[id] - before[id];
+      if (!p.alive && !(p.out && p.out.round === round)) return '';
+      const delta = !p.alive ? '<em class="out">out</em>' : d > 0 ? `<em class="up">+${d}</em>` : d < 0 ? `<em class="down">${d}</em>` : '<em>±0</em>';
+      return `<span class="rc" data-pid="${id}" style="--c:${p.color}"><i></i>${esc(p.name)} <b>${after[id]}</b>${delta}</span>`;
+    }).join('');
+    feedAdd(`<div class="rc-k">End of round ${round} · territories</div><div class="rc-row">${chips}</div>`, 'f-recap', 'war');
   }
   function feedThought(pid, text, phase) {
     const p = App.g.players[pid];
@@ -634,8 +672,36 @@
       const s = document.createElement('div');
       s.className = 'f-stamp';
       s.innerHTML = `${icon('dagger')}then attacked them`;
-      d.querySelector('.f-text').after(s);
+      (d.querySelector('.t-txt') || d.querySelector('.f-text')).after(s);
     });
+  }
+
+  function setFollow(pid) {
+    App.follow = pid;
+    const feed = $('#feed');
+    let st = $('#follow-style');
+    if (!st) { st = document.createElement('style'); st.id = 'follow-style'; document.head.appendChild(st); }
+    st.textContent = pid >= 0 ? `#feed .f:not(.f-round):not([data-pids~="${pid}"]) { display: none; }` : '';
+    const chip = $('#follow-chip');
+    if (pid >= 0 && App.g) {
+      const p = App.g.players[pid];
+      chip.innerHTML = `<span class="dot" style="background:${p.color}"></span>Following ${esc(p.name)}<button title="Show everyone">${icon('x')}</button>`;
+      chip.hidden = false;
+      $('button', chip).onclick = () => setFollow(-1);
+    } else chip.hidden = true;
+    feed.scrollTop = feed.scrollHeight;
+    renderPlayers();
+  }
+  // phone layout: the war room is a bottom sheet
+  const isPhone = () => matchMedia('(max-width: 900px)').matches;
+  function openSheet() { if (isPhone()) { $('.side.right').classList.add('open'); const f = $('#feed'); f.scrollTop = f.scrollHeight; } }
+  function closeSheet() { $('.side.right').classList.remove('open'); }
+  function updateSheetPeek(d) {
+    const el = $('#sheet-peek'); if (!el) return;
+    if (d.classList.contains('f-round') || d.classList.contains('secret')) return;
+    const txt = d.querySelector('.t-pub') || d.querySelector('.t-dm:not(.secret) .t-txt') || d.querySelector('.f-text') || d.querySelector('.t') || d.querySelector('.rc-row') || d.lastElementChild;
+    const who = d.querySelector('.pn');
+    el.innerHTML = (who ? who.outerHTML + ' ' : '') + esc((txt ? txt.textContent : d.textContent).trim().slice(0, 140));
   }
 
   // ───────────── tooltip ─────────────
@@ -871,7 +937,7 @@
       now: () => Clock.t,
       bubbleLayer: $('#bubbles'),
       interactive: true,
-      pad: innerWidth < 900 ? { t: 14, r: 10, b: 74, l: 10 } : { t: 58, r: 26, b: 84, l: 26 },
+      pad: innerWidth <= 900 ? { t: 12, r: 8, b: 58, l: 8 } : { t: 58, r: 26, b: 84, l: 26 },
       onHover, onHoverMove: (t, x, y) => moveTip(x, y),
       onClick: onMapClick,
       clickable: t => !!App.human && ((App.g.own[t] === App.human.pid && availFrom(t) > 0) || (App.mv.selected >= 0 && App.g.map.terr[App.mv.selected].adj.includes(t))),
@@ -889,6 +955,11 @@
       else if (act === 'home') showHome();
     });
     $('#btn-play').addEventListener('click', togglePause);
+    const pl = $('#players');
+    pl.addEventListener('mouseover', e => { const c = e.target.closest('.pcard'); App.mv.highlight(c ? +c.dataset.pid : -1); });
+    pl.addEventListener('mouseleave', () => App.mv.highlight(-1));
+    pl.addEventListener('click', e => { const c = e.target.closest('.pcard'); if (!c) return; const pid = +c.dataset.pid; setFollow(App.follow === pid ? -1 : pid); if (isPhone()) openSheet(); });
+    $('#sheet-handle').addEventListener('click', () => { const r = $('.side.right'); if (r.classList.contains('open')) closeSheet(); else openSheet(); });
     $$('#speed button').forEach(b => b.addEventListener('click', () => setSpeed(+b.dataset.speed)));
     $$('#filters button').forEach(b => b.addEventListener('click', () => {
       $$('#filters button').forEach(x => x.classList.toggle('on', x === b));

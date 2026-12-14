@@ -780,6 +780,7 @@
       turtle: ['{t} is now behind my walls.', 'I only took {t} to protect my border.'],
       wildcard: ['{t}! I didn\'t even know where it was until today.', 'I took {t}. No reason. Felt right.'],
     },
+    claimed: ['{t} flies my banner now.', 'Planted my flag on {t}. Lovely view.', '{t} is mine. Nobody else wanted it, apparently.', 'Another patch of island, another reason to celebrate.'],
     lost: ['{x} took {t}. That was a mistake.', 'You will regret {t}, {x}.', 'Enjoy {t} while it lasts, {x}.', '{x} grabbed {t}. Everyone saw it. Everyone.'],
     weak: ['I\'m no threat to anyone. Hit someone who matters.', 'Spare me and I\'ll remember the kindness.', 'I\'m small, not stupid. Whoever hits me opens their back to the rest.'],
     calm: {
@@ -834,7 +835,7 @@
     const f = { betrayedBy: -1, captured: -1, capturedFrom: -1, lostTo: -1, lostTid: -1 };
     for (const e of s.lastEvents || []) {
       if (e.type === 'betrayal' && e.victim === pid) f.betrayedBy = e.pid;
-      if (e.type === 'battle' && e.captured && e.winner === pid) { f.captured = e.tid; f.capturedFrom = e.defender; }
+      if (e.type === 'battle' && e.captured && e.winner === pid && (f.capturedFrom < 0 || e.defender >= 0)) { f.captured = e.tid; f.capturedFrom = e.defender; }
       if (e.type === 'battle' && e.captured && e.defender === pid) { f.lostTo = e.winner; f.lostTid = e.tid; }
     }
     return f;
@@ -895,7 +896,8 @@
     else if (f.betrayedBy >= 0 && s.players[f.betrayedBy].alive) out.public = fill(line(rng, LINES.betrayed), Object.assign(ctx, { x: P(f.betrayedBy), t: f.lostTid >= 0 ? T(s, f.lostTid).name : 'that' }));
     else if (f.lostTo >= 0 && s.players[f.lostTo].alive && rng() < 0.7) out.public = fill(line(rng, LINES.lost), Object.assign(ctx, { x: P(f.lostTo), t: T(s, f.lostTid).name }));
     else if (otherLeader >= 0 && rng() < 0.6) out.public = fill(line(rng, LINES.rally), Object.assign(ctx, { x: P(otherLeader) }));
-    else if (f.captured >= 0 && rng() < 0.75) out.public = fill(line(rng, LINES.captured, me.persona), Object.assign(ctx, { t: T(s, f.captured).name, x: f.capturedFrom >= 0 ? P(f.capturedFrom) : 'the rebels' }));
+    else if (f.captured >= 0 && f.capturedFrom >= 0 && rng() < 0.75) out.public = fill(line(rng, LINES.captured, me.persona), Object.assign(ctx, { t: T(s, f.captured).name, x: P(f.capturedFrom) }));
+    else if (f.captured >= 0 && rng() < 0.4) out.public = fill(line(rng, LINES.claimed), Object.assign(ctx, { t: T(s, f.captured).name }));
     else if (v.leader === pid && s.round > 2) out.public = fill(line(rng, LINES.leading, me.persona), Object.assign(ctx, { t: f.captured >= 0 ? T(s, f.captured).name : T(s, me.capital).name, x: P(v.nb[0] != null ? v.nb[0] : (pid + 1) % s.players.length) }));
     else if (v.lc[pid] <= 2 && s.round > 3) out.public = line(rng, LINES.weak);
     else if (rng() < 0.85) out.public = line(rng, LINES.calm, me.persona);

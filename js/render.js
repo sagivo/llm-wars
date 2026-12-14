@@ -30,6 +30,8 @@
       this.wipes = new Map();
       this.pulses = new Map();
       this.hover = -1;
+      this.hl = -1;
+      this.spot = null;
       this.selected = -1;
       this.targets = new Set();
       this.shake = { t0: 0, amp: 0 };
@@ -90,14 +92,25 @@
       const [x0, y0, x1, y1] = this.s.map.bbox;
       const p = this.pad;
       const aw = Math.max(50, w - p.l - p.r), ah = Math.max(50, h - p.t - p.b);
-      this.scale = Math.min(aw / (x1 - x0), ah / (y1 - y0));
-      this.ox = p.l + (aw - (x1 - x0) * this.scale) / 2 - x0 * this.scale;
-      this.oy = p.t + (ah - (y1 - y0) * this.scale) / 2 - y0 * this.scale;
+      const flat = Math.min(aw / (x1 - x0), ah / (y1 - y0));
+      const turned = Math.min(aw / (y1 - y0), ah / (x1 - x0));
+      // portrait screens: turn the island 90° when that makes it clearly bigger
+      this.rot = this.opts.allowRotate !== false && turned > flat * 1.18 ? Math.PI / 2 : 0;
+      const sc = this.rot ? turned : flat;
+      this.scale = sc;
+      if (!this.rot) {
+        this.M = { a: sc, b: 0, c: 0, d: sc, e: p.l + (aw - (x1 - x0) * sc) / 2 - x0 * sc, f: p.t + (ah - (y1 - y0) * sc) / 2 - y0 * sc };
+      } else {
+        // screen x = -y·s + e, screen y = x·s + f
+        this.M = { a: 0, b: sc, c: -sc, d: 0, e: p.l + (aw - (y1 - y0) * sc) / 2 + y1 * sc, f: p.t + (ah - (x1 - x0) * sc) / 2 - x0 * sc };
+      }
+      this.ox = this.M.e; this.oy = this.M.f;
       this._buildLayers();
     }
 
-    toScreen(x, y) { return [x * this.scale + this.ox, y * this.scale + this.oy]; }
-    toWorld(x, y) { return [(x - this.ox) / this.scale, (y - this.oy) / this.scale]; }
+    toScreen(x, y) { const m = this.M; return [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f]; }
+    toWorld(x, y) { const m = this.M; return this.rot ? [(y - m.f) / this.scale, (m.e - x) / this.scale] : [(x - m.e) / this.scale, (y - m.f) / this.scale]; }
+    _wt(ctx, sx, sy) { const m = this.M, d = this.dpr; ctx.setTransform(d * m.a, d * m.b, d * m.c, d * m.d, d * m.e + (sx || 0), d * m.f + (sy || 0)); }
     pick(x, y) {
       if (!this.s) return -1;
       const [wx, wy] = this.toWorld(x, y);
@@ -106,7 +119,7 @@
     }
     centerOf(t) { const c = this.s.map.terr[t].c; return this.toScreen(c[0], c[1]); }
 
-    _worldCtx(ctx) { ctx.setTransform(this.dpr * this.scale, 0, 0, this.dpr * this.scale, this.dpr * this.ox, this.dpr * this.oy); }
+    _worldCtx(ctx) { this._wt(ctx, 0, 0); }
 
     _buildLayers() {
       const W = this.cv.width, H = this.cv.height;
@@ -128,7 +141,7 @@
       const px = 1 / this.scale;
       g.lineJoin = 'round'; g.lineCap = 'round';
       for (const [w, a] of [[46, 0.05], [30, 0.07], [18, 0.1], [10, 0.14]]) { g.strokeStyle = `rgba(120,220,235,${a})`; g.lineWidth = w * px; g.stroke(this.coast); }
-      g.save(); g.translate(0, 9 * px); g.fillStyle = 'rgba(2,10,20,0.45)'; g.fill(this.island); g.restore();
+      g.save(); if (this.rot) g.translate(9 * px, 0); else g.translate(0, 9 * px); g.fillStyle = 'rgba(2,10,20,0.45)'; g.fill(this.island); g.restore();
       g.strokeStyle = '#EAD9A8'; g.lineWidth = 7 * px; g.stroke(this.coast);
       g.strokeStyle = 'rgba(255,255,255,0.55)'; g.lineWidth = 1.4 * px;
       g.save(); g.translate(0, 0); g.stroke(this.coast); g.restore();
@@ -208,11 +221,15 @@
       for (let i = 0; i < 14; i++) { const a = Math.random() * TAU, v = 35 * (0.4 + Math.random()); parts.push([Math.cos(a) * v, Math.sin(a) * v, Math.random()]); }
       this.fx.push({ k: 'burst', x, y, color, parts, t0: this.now(), dur: 650 });
     }
-    floater(t, text, color, dy) { const c = this.s.map.terr[t].c; this.fx.push({ k: 'float', x: c[0], y: c[1] - 18 + (dy || 0), text, color: color || '#fff', t0: this.now(), dur: 1300 }); }
+    floater(t, text, color, dy) { const c = this.s.map.terr[t].c; this.fx.push({ k: 'float', x: c[0], y: c[1], text, color: color || '#fff', t0: this.now(), dur: 1300 }); }
     envelope(fromT, toT, color, dur, priv) { this.fx.push({ k: 'env', from: fromT, to: toT, color, t0: this.now(), dur: dur || 1100, priv }); }
     ring(t, color) { const c = this.s.map.terr[t].c; this.fx.push({ k: 'ring', x: c[0], y: c[1], color, t0: this.now(), dur: 900 }); }
     shakeIt(a) { this.shake = { t0: this.now(), amp: a }; }
     setThinking(pid, on) { if (on) this.thinking.add(pid); else this.thinking.delete(pid); }
+    // dim everyone but one ruler and draw its whisper lines for a moment
+    spotlight(pid, to, dur) { this.spot = { pid, to: to || [], t0: this.now(), dur: dur || 2000 }; }
+    // persistent highlight (hovering a player card)
+    highlight(pid) { this.hl = pid; }
 
     // ─────────── speech bubbles (HTML) ───────────
     bubble(pid, text, opts) {
@@ -257,7 +274,7 @@
         if (k > 0) { sx = (Math.random() - 0.5) * this.shake.amp * k * this.dpr; sy = (Math.random() - 0.5) * this.shake.amp * k * this.dpr; } else this.shake.amp = 0;
       }
       ctx.drawImage(this.bgLayer, sx, sy);
-      ctx.setTransform(this.dpr * this.scale, 0, 0, this.dpr * this.scale, this.dpr * this.ox + sx, this.dpr * this.oy + sy);
+      this._wt(ctx, sx, sy);
       // foam ripple
       const ph = (rnow / 2600) % 1;
       ctx.lineJoin = 'round';
@@ -279,7 +296,7 @@
       }
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.drawImage(this.ovLayer, sx, sy);
-      ctx.setTransform(this.dpr * this.scale, 0, 0, this.dpr * this.scale, this.dpr * this.ox + sx, this.dpr * this.oy + sy);
+      this._wt(ctx, sx, sy);
       // borders
       ctx.lineCap = 'round';
       this.s.map.borders.forEach((b, i) => {
@@ -305,6 +322,47 @@
         const k = (now - p.t0) / 700;
         if (k >= 1) { this.pulses.delete(t); continue; }
         ctx.fillStyle = rgba(p.color.startsWith('#') ? p.color : '#ffffff', 0.45 * (1 - k)); ctx.fill(this.paths[t]);
+      }
+      // spotlight / highlight: dim the rest of the island, draw whisper lines
+      const sp = this.spot && now - this.spot.t0 < this.spot.dur ? this.spot : null;
+      const focus = sp ? sp.pid : this.hl;
+      if (focus >= 0 && this.s.players[focus]) {
+        const age = sp ? now - sp.t0 : 1e9;
+        const a = sp ? Math.max(0, Math.min(1, age / 220, (sp.dur - age) / 350)) : 1;
+        for (let i = 0; i < terr.length; i++) {
+          const o = this.view.own[i];
+          if (o === focus) continue;
+          const dimmer = sp && sp.to.includes(o) ? 0.22 : 0.6;
+          ctx.fillStyle = `rgba(6,12,26,${dimmer * a})`; ctx.fill(this.paths[i]);
+        }
+        ctx.strokeStyle = `rgba(255,255,255,${0.85 * a})`; ctx.lineWidth = 2.2 * px;
+        for (let i = 0; i < terr.length; i++) if (this.view.own[i] === focus) ctx.stroke(this.paths[i]);
+        if (sp) {
+          const fp = this.s.players[focus];
+          for (const q of sp.to) {
+            const qp = this.s.players[q]; if (!qp) continue;
+            const c = this.curve(fp.capital, qp.capital, 0.12);
+            const k = Math.min(1, age / 500);
+            const pts = []; for (let j = 0; j <= 30; j++) pts.push(this.curvePt(c, 0.05 + 0.9 * (j / 30) * k));
+            ctx.lineCap = 'round';
+            ctx.strokeStyle = `rgba(10,12,24,${0.5 * a})`; ctx.lineWidth = 6 * px; ctx.setLineDash([]);
+            ctx.beginPath(); pts.forEach(([x, y], j) => (j ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke();
+            ctx.strokeStyle = rgba(fp.color, a); ctx.lineWidth = 3 * px; ctx.setLineDash([7 * px, 6 * px]); ctx.lineDashOffset = -rnow / 40 * px;
+            ctx.beginPath(); pts.forEach(([x, y], j) => (j ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke();
+            ctx.setLineDash([]);
+            if (k >= 1) {
+              const [mx, my] = this.curvePt(c, 0.5);
+              ctx.globalAlpha = a;
+              ctx.fillStyle = '#FFF6DD'; ctx.beginPath(); ctx.arc(mx, my, 9 * px, 0, TAU); ctx.fill();
+              ctx.strokeStyle = fp.color; ctx.lineWidth = 2 * px; ctx.stroke();
+              ctx.fillStyle = '#5b4300';
+              ctx.fillRect(mx - 3.5 * px, my - 1 * px, 7 * px, 5.5 * px);
+              ctx.strokeStyle = '#5b4300'; ctx.lineWidth = 1.5 * px;
+              ctx.beginPath(); ctx.arc(mx, my - 1.5 * px, 2.4 * px, Math.PI, 0); ctx.stroke();
+              ctx.globalAlpha = 1;
+            }
+          }
+        }
       }
       // alliance links between capitals
       const P = this.s.players;
@@ -334,7 +392,7 @@
         this._badge(ctx, i, R, rnow);
       }
       // effects
-      ctx.setTransform(this.dpr * this.scale, 0, 0, this.dpr * this.scale, this.dpr * this.ox + sx, this.dpr * this.oy + sy);
+      this._wt(ctx, sx, sy);
       this.fx = this.fx.filter(f => this._fx(ctx, f, now, px));
       // thinking dots above capitals
       ctx.setTransform(this.dpr, 0, 0, this.dpr, sx, sy);
@@ -414,11 +472,13 @@
         const label = String(a.troops);
         ctx.font = `800 ${12.5 * px}px Inter, system-ui, sans-serif`;
         const tw = ctx.measureText(label).width + 12 * px;
+        ctx.save(); ctx.translate(mx, my); ctx.rotate(-(this.rot || 0));
         ctx.fillStyle = planned ? '#fff' : a.color;
-        roundRect(ctx, mx - tw / 2, my - 9.5 * px, tw, 19 * px, 9.5 * px); ctx.fill();
+        roundRect(ctx, -tw / 2, -9.5 * px, tw, 19 * px, 9.5 * px); ctx.fill();
         ctx.strokeStyle = 'rgba(10,12,24,0.6)'; ctx.lineWidth = 1.5 * px; ctx.stroke();
         ctx.fillStyle = planned ? '#111' : '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(label, mx, my + 0.5 * px);
+        ctx.fillText(label, 0, 0.5 * px);
+        ctx.restore();
       }
     }
 
@@ -490,13 +550,16 @@
         }
         if (k < 0.25) { ctx.fillStyle = `rgba(255,255,230,${0.7 * (1 - k * 4)})`; ctx.beginPath(); ctx.arc(f.x, f.y, (f.big ? 26 : 16) * px, 0, TAU); ctx.fill(); }
       } else if (f.k === 'float') {
-        const y = f.y - ease(k) * 26 * px;
+        const [fx, fy0] = this.toScreen(f.x, f.y);
+        const fy = fy0 - 24 - ease(k) * 26;
+        ctx.save();
+        ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
         ctx.globalAlpha = k < 0.75 ? 1 : 1 - (k - 0.75) * 4;
-        ctx.font = `800 ${14 * px}px Inter, system-ui, sans-serif`;
+        ctx.font = `800 ${this.W < 500 ? 11.5 : 14}px Inter, system-ui, sans-serif`;
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.lineWidth = 3.5 * px; ctx.strokeStyle = 'rgba(10,12,24,0.85)'; ctx.lineJoin = 'round';
-        ctx.strokeText(f.text, f.x, y); ctx.fillStyle = f.color; ctx.fillText(f.text, f.x, y);
-        ctx.globalAlpha = 1;
+        ctx.lineWidth = 3.5; ctx.strokeStyle = 'rgba(10,12,24,0.85)'; ctx.lineJoin = 'round';
+        ctx.strokeText(f.text, fx, fy); ctx.fillStyle = f.color; ctx.fillText(f.text, fx, fy);
+        ctx.restore();
       } else if (f.k === 'ring') {
         ctx.strokeStyle = rgba(f.color, 1 - k); ctx.lineWidth = 3 * px;
         ctx.beginPath(); ctx.arc(f.x, f.y, (14 + ease(k) * 34) * px, 0, TAU); ctx.stroke();

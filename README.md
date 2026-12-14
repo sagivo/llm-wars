@@ -31,7 +31,7 @@ node server.mjs              # http://localhost:8787  (static site + /api/chat p
 node test/engine.test.mjs    # 26 engine tests
 ```
 
-**Deploy:** Cloudflare Pages. Upload `index.html`, `css/` and `js/`; `functions/api/chat.js` becomes the `/api/chat` proxy.
+**Deploy:** Cloudflare Pages is connected to this repo and redeploys on every merge to `main` (other branches and PRs get preview URLs). There's no build step; `functions/api/chat.js` becomes the `/api/chat` proxy.
 
 ## Code
 

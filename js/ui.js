@@ -61,7 +61,7 @@
   }
   const avatar = (p, cls, crown) => `<div class="avatar ${cls || ''}" style="--pc:${p.color}">${crown ? `<svg class="crown"><use href="#i-crown"/></svg>` : ''}${esc(initials(p))}</div>`;
   const pn = p => `<span class="pn" style="--c:${p.color}">${esc(p.name)}</span>`;
-  const VERB = { claims: 'claim', captures: 'capture', 'storms the capital': 'storm the capital', holds: 'hold', offers: 'offer', pushes: 'push', absorbs: 'absorb', attacks: 'attack', wins: 'win', 'is out': 'are out', 'openly ends its': 'openly end your', its: 'your' };
+  const VERB = { takes: 'take', claims: 'claim', captures: 'capture', 'storms the capital': 'storm the capital', holds: 'hold', offers: 'offer', pushes: 'push', absorbs: 'absorb', attacks: 'attack', wins: 'win', 'is out': 'are out', 'openly ends its': 'openly end your', its: 'your' };
   const vb = (p, v) => (p && p.kind === 'human' ? (VERB[v] || v) : v);
 
   // ───────────── setup ─────────────
@@ -229,10 +229,20 @@
       updateCost();
       guard(tk);
       let obj;
-      try { obj = E.parseJSONLoose(res.text); } catch (e) { throw new Error('reply was not valid JSON'); }
+      try { obj = E.parseJSONLoose(res.text); }
+      catch (e) {
+        // one retry: remind the model of the format
+        console.warn(`[${p.name}] unparseable reply:`, res.text);
+        res = await LLM.chat(p.model, prompt.system, prompt.user + '\n\nIMPORTANT: Reply with ONLY the JSON object described above. No other text.', { maxTokens: phase === 'talk' ? 4000 : 3000, timeoutSec: Math.max(60, LLM.settings().timeoutSec || 0) });
+        u.calls++; u.inTok += res.inTok || 0; u.outTok += res.outTok || 0; u.cost += res.cost || 0; u.ms += res.ms || 0;
+        updateCost();
+        guard(tk);
+        try { obj = E.parseJSONLoose(res.text); } catch (e2) { console.warn(`[${p.name}] unparseable reply (retry):`, res.text); throw new Error('reply was not valid JSON, twice'); }
+      }
       if (phase === 'talk') return E.validateTalk(g, pid, obj);
       const out = E.validateOrders(g, pid, obj);
       if (out.warnings.length) feedFumble(pid, `gave ${out.warnings.length} illegal order${out.warnings.length > 1 ? 's' : ''} (${out.warnings[0]}); ${out.warnings.length > 1 ? 'they were' : 'it was'} skipped.`, true);
+      if (out.adjusted.length) feedFumble(pid, `ordered more troops than it had (${out.adjusted.join(', ')}), so it sent everything there.`, true);
       return out;
     } catch (e) {
       if (e instanceof Cancel || tk !== App.token) throw new Cancel();
@@ -350,9 +360,10 @@
       const capC = g.map.terr[v.capital].c;
       mv.burst(v.capital, h ? h.color : '#ddd', true);
       e.tids.forEach((t, i) => setTimeout(() => mv.setOwner(t, e.heir, capC), (150 + i * 90) / Clock.speed));
-      feedBig('fall', 'skull', 'Capital falls', h ? `${pn(v)} ${vb(v, 'is out')}. ${pn(h)} ${vb(h, 'absorbs')} ${e.tids.length} territor${e.tids.length === 1 ? 'y' : 'ies'}.` : `${pn(v)} ${vb(v, 'is out')}. Its lands fall to rebels.`);
+      const rest = e.tids.length ? `absorbs ${e.tids.length} more territor${e.tids.length === 1 ? 'y' : 'ies'}` : 'takes the last stronghold';
+      feedBig('fall', 'skull', 'Capital falls', h ? `${pn(v)} ${vb(v, 'is out')}. ${pn(h)} ${vb(h, rest.split(' ')[0])} ${rest.split(' ').slice(1).join(' ')}.` : `${pn(v)} ${vb(v, 'is out')}. Its lands fall to rebels.`);
       renderPlayers();
-      await banner('fall', 'Capital falls', `${esc(v.name)} is out`, h ? `${esc(h.name)} takes the capital and absorbs ${e.tids.length} territor${e.tids.length === 1 ? 'y' : 'ies'}.` : 'Its lands fall to rebels.', 2300);
+      await banner('fall', 'Capital falls', `${esc(v.name)} is out`, h ? (e.tids.length ? `${esc(h.name)} takes the capital and absorbs ${e.tids.length} more territor${e.tids.length === 1 ? 'y' : 'ies'}.` : `${esc(h.name)} takes the last stronghold.`) : 'Its lands fall to rebels.', 2300);
     }
     mv.clearArrows();
     guard(tk);

@@ -730,7 +730,7 @@
   }
   function validateOrders(s, pid, obj) {
     obj = obj || {};
-    const warnings = [];
+    const warnings = [], adjusted = [];
     const left = s.troops.slice();
     const moves = [];
     for (const m of asList(obj.moves || obj.orders)) {
@@ -742,12 +742,13 @@
       if (!isAdjacent(s, from, to)) { warnings.push(`T${from + 1} is not adjacent to T${to + 1}`); continue; }
       let n = m.troops === 'all' ? left[from] : Math.floor(Number(m.troops));
       if (!Number.isFinite(n) || n < 1) { warnings.push(`bad troop count in ${JSON.stringify(m)}`); continue; }
-      if (n > left[from]) { warnings.push(`T${from + 1} only has ${left[from]} troops`); n = left[from]; }
+      if (left[from] < 1) { warnings.push(`T${from + 1} has no troops left to send`); continue; }
+      if (n > left[from]) { adjusted.push(`T${from + 1} only had ${left[from]}`); n = left[from]; }
       if (n < 1) continue;
       left[from] -= n;
       moves.push({ from, to, troops: n });
     }
-    return { moves, thought: cleanText(obj.thought || obj.reasoning || obj.reason, 280), warnings };
+    return { moves, thought: cleanText(obj.thought || obj.reasoning || obj.reason, 280), warnings, adjusted };
   }
 
   // ───────────────────────────── demo bots ─────────────────────────────

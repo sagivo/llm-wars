@@ -24,7 +24,8 @@
   };
   // $ per million tokens [input, output]; matched by substring, most specific first. Estimates only.
   const PRICES = [
-    ['claude-opus', 5, 25], ['claude-sonnet', 3, 15], ['claude-haiku', 1, 5], ['claude-fable', 3, 15], ['claude', 3, 15],
+    ['claude-opus-5-5', 4, 20], ['claude-sonnet-5', 2, 10], ['claude-haiku-5', 0.1, 0.5], ['claude-fable-5-2', 8, 40], ['claude-fable', 10, 50],
+    ['claude-opus', 5, 25], ['claude-sonnet', 3, 15], ['claude-haiku', 1, 5], ['claude', 3, 15],
     ['gpt-5-nano', 0.05, 0.4], ['gpt-5-mini', 0.25, 2.0], ['gpt-5', 1.25, 10], ['gpt-4.1-mini', 0.4, 1.6], ['gpt-oss', 0.15, 0.6],
     ['gemini-2.5-flash-lite', 0.1, 0.4], ['gemini-2.5-flash', 0.3, 2.5], ['gemini-2.5-pro', 1.25, 10],
     ['grok-4-fast', 0.2, 0.5], ['grok-3-mini', 0.3, 0.5], ['grok', 3, 15],
@@ -89,8 +90,11 @@
 
   function buildRequest(p, prov, model, key, system, user, maxTokens, minimal) {
     if (prov.kind === 'anthropic') {
-      const body = { model, max_tokens: maxTokens, system, messages: [{ role: 'user', content: user }] };
-      if (!minimal) body.temperature = 0.7;
+      // Current Claude models always think (adaptive) and reject sampling params. Keep thinking short with
+      // low effort, and leave enough max_tokens for thinking plus the JSON answer.
+      const modern = /claude-(fable|mythos)|claude-(opus|sonnet|haiku)-5|claude-(opus|sonnet)-4-[6-9]/.test(model);
+      const body = { model, max_tokens: modern ? Math.max(maxTokens, 8000) : maxTokens, system, messages: [{ role: 'user', content: user }] };
+      if (modern && !minimal) body.output_config = { effort: 'low' };
       return { headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }, body };
     }
     const body = { model, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] };
@@ -175,11 +179,11 @@
     let res;
     try {
       res = await withTransport(false);
-      if (!res.text || !res.text.trim()) throw err('empty', 'empty reply');
+      if (!res.text || !res.text.trim()) throw err('empty', /max_tokens|length/.test(res.finish || '') ? 'ran out of tokens before answering' : 'empty reply');
     } catch (e) {
       if (!(e.status === 400 || e.code === 'empty')) throw e;
       res = await withTransport(true); // some reasoning models reject response_format / temperature
-      if (!res.text || !res.text.trim()) throw err('empty', 'empty reply (twice)');
+      if (!res.text || !res.text.trim()) throw err('empty', /max_tokens|length/.test(res.finish || '') ? 'ran out of tokens before answering (twice)' : 'empty reply (twice)');
     }
     const [pi, po] = priceOf(model);
     res.cost = (res.inTok * pi + res.outTok * po) / 1e6;

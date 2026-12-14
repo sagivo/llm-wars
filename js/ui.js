@@ -224,7 +224,7 @@
     setThinking(pid, true);
     let res = null;
     try {
-      res = await LLM.chat(p.model, prompt.system, prompt.user, { maxTokens: phase === 'talk' ? 900 : 700, timeoutSec: Math.max(45, LLM.settings().timeoutSec || 0) });
+      res = await LLM.chat(p.model, prompt.system, prompt.user, { maxTokens: phase === 'talk' ? 4000 : 3000, timeoutSec: Math.max(60, LLM.settings().timeoutSec || 0) });
       u.calls++; u.inTok += res.inTok || 0; u.outTok += res.outTok || 0; u.cost += res.cost || 0; u.ms += res.ms || 0;
       updateCost();
       guard(tk);

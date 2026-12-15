@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 const require = createRequire(import.meta.url);
 const E = require('../js/engine.js');
 const B = require('../js/broadcast.js');
+const Field = require('../js/battlefield.js');
 
 let pass = 0, fail = 0;
 function check(name, cond, extra) {
@@ -284,6 +285,55 @@ for (const [reason, sent, counter, recipient] of [['heist',7,0,0], ['foiled',2,0
   check('Four Crowns: all eight exchanges come from the participant messages', responses.length===16 && responses.every(m=>m.text));
   check('Four Crowns: guarding the capital instead of the Beacon saves Sol in round six', !s.chronicle[5].after.alive[3] && forks[5].id===3 && forks[5].after.alive[3]);
   check('Four Crowns: the final order flips the winner while the original score stands', E.gloryOf(s).join() === '7,14,2,3' && s.winner.pid===1 && forks[7].winner===2 && forks[7].glory.join()==='7,7,9,3');
+}
+
+// ── Siege season: road ownership is checked before battle, columns after clashes.
+{
+  const s = board(); s.siege = true;
+  const [a,b,c] = chain(s); moveCap(s,1,b);
+  s.own[a] = 0; s.own[c] = 2; s.troops[b] = 3; s.fort[b] = 1;
+  check('siege: two different rivals cannot jointly bypass the capital wall', E.defensePower(s,b) === 12);
+  s.own[c] = 0;
+  check('siege: a single ruler controlling two approaches drops the wall, not the fort', E.defensePower(s,b) === 9 && E.gateAt(s,b).besiegers.join() === '0');
+  const old = s.own.slice(); s.own[c] = 2;
+  check('siege: recapturing an approach restores the wall on the next resolution only', E.defenseStrength(s,b,old) === 3 && E.defenseStrength(s,b) === 4);
+  const prompt = E.buildOrdersPrompt(s,0);
+  check('the model knows the road rules and current gate strength', prompt.system.includes('PINCER') && prompt.user.includes('wall +1'));
+}
+{
+  const s = board(); s.siege = true;
+  const [a,b,c] = chain(s);
+  s.own[a] = s.own[c] = 0; s.own[b] = 1;
+  s.troops[a] = 3; s.troops[b] = 7; s.troops[c] = 3;
+  const orders = {0:[{from:a,to:b,troops:3},{from:c,to:b,troops:3}]};
+  const clean = E.applyOrders(structuredClone({...s,rng:null}),orders).find(e=>e.type==='battle');
+  check('a clean pincer turns a six-against-seven defeat into a capture', clean.winner === 0 && clean.forces[0].flank && clean.forces[0].pow === 18);
+  const events = E.applyOrders(s,{...orders,1:[{from:b,to:a,troops:2}]});
+  const fight = events.find(e=>e.type==='battle'), border = events.find(e=>e.type==='clash');
+  const routes = Field.arrivals(events.find(e=>e.type==='march').moves,[border]);
+  check('a border clash can leave too few survivors to complete a pincer', !fight.captured && border.left === 1 && !fight.forces.find(f=>f.pid===0).flank);
+  check('the film routes the survivors, not the original orders, to their next fight', routes.length === 2 && routes.find(m=>m.from===a).troops===1 && routes.every(m=>m.pid===0));
+}
+{
+  const tape = require('../js/siege.js'), sheet = require('../js/siege-director.js');
+  const s = E.createGame({ ...tape, players:tape.names.map((name,house)=>({ name, house, kind:'llm', model:tape.model })) });
+  let counts=true, clips=true, fights=0;
+  for (const [i,turn] of tape.rounds.entries()) {
+    E.beginRound(s);
+    const talk = E.applyTalk(s,turn.talk);
+    clips &&= sheet[i].voices.every(([pid,n]) => talk.filter(m=>m.pid===pid && m.text)[n]?.text);
+    const ev = E.applyOrders(s,turn.orders), routes = Field.arrivals(ev.find(e=>e.type==='march').moves,ev.filter(e=>e.type==='clash'));
+    for (const e of ev.filter(x=>x.type==='battle'||x.type==='clash')) {
+      const scene = Field.scene(e,routes);
+      const end = Field.progress(scene,scene.duration);
+      const left = scene.forces.reduce((sum,f)=>sum+Field.remaining(scene,f,end.loss),0);
+      counts &&= left===e.left && scene.forces.every(f=>Field.remaining(scene,f,0)===f.troops);
+      fights++;
+    }
+  }
+  check('Siege: commentary quotes come from both real messages in every round', clips && sheet.length===8);
+  check('all Siege battlefield shots finish with the referee’s survivor counts',counts && fights>16);
+  check('Siege: the three-way tie wastes both Doubles and the final margin is one',s.chronicle[5].events.find(e=>e.type==='beacon').glory===0 && E.gloryOf(s).join()==='10,11,1,7' && s.winner.pid===1);
 }
 
 // ── diplomacy

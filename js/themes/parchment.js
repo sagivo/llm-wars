@@ -183,7 +183,7 @@
       g.restore();
       g.beginPath(); g.moveTo(ax, -h); g.lineTo(ax + w * 0.05, -h * 0.5); g.lineTo(ax + w * 0.02, 0); g.strokeStyle = rgba(INK, 0.6); g.lineWidth = Math.max(0.3, h * 0.03); g.stroke();
     },
-    drawWater() {},
+    drawWater: null, // a still chart: no animated sea (and no canvas for one)
     paintOwner(ctx, v, i, p) {
       if (p < 0) return;
       const c = v.s.players[p].color;
@@ -198,7 +198,7 @@
     drawBorders(ctx, v) {
       const px = v.px, own = v.view.own, edges = this.realmEdges(v);
       v.s.map.terr.forEach((t, i) => {
-        if (own[i] < 0 || !edges[i]) return;
+        if (own[i] < 0 || !edges[i] || !v.paints(i)) return;
         const c = v.s.players[own[i]].color;
         ctx.save(); ctx.clip(v.paths[i]); ctx.globalCompositeOperation = 'multiply';
         ctx.strokeStyle = rgba(c, 0.45); ctx.lineWidth = 12 * px; ctx.stroke(edges[i]);
@@ -206,6 +206,7 @@
         ctx.restore();
       });
       v.s.map.borders.forEach((b, i) => {
+        if (!v.paints(b.a) && !v.paints(b.b)) return;
         const oa = own[b.a], ob = own[b.b];
         ctx.strokeStyle = rgba(INK, oa !== ob ? 0.85 : 0.5); ctx.lineWidth = (oa !== ob ? 1.3 : 0.9) * px;
         ctx.setLineDash(oa !== ob ? [5 * px, 2.5 * px, 1 * px, 2.5 * px] : [2 * px, 2.5 * px]);

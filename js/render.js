@@ -8,9 +8,13 @@
  * classic flat map.
  *
  * Built for phones: everything that only changes when land changes hands (sea, land, owner colors, scenery, borders)
- * is composed into a cached "ground" picture, so a frame is one bitmap copy plus what moves. Themes stamp their
- * detailed sprites from a cache (MapThemes.util.stamp). Frames are capped at ~60 a second, drop to ~30 while only the
- * scenery moves, and stop while opts.isCovered() says something covers the map.
+ * is composed into a cached "ground" picture. That picture is its own canvas under the map canvas, and the camera
+ * moves it with a CSS transform, so the browser's compositor pans and zooms it without the page repainting a pixel.
+ * A capture paints the new owner once and reveals it in a growing circle. The animated sea (surf, ships) is another
+ * canvas between the two, redrawn ~15 times a second. The map canvas itself only holds what moves (armies, towns,
+ * effects), stamped from a sprite cache (MapThemes.util.stamp). Frames are capped at ~60 a second, drop to ~30 while
+ * only marks pulse and ~15 while only the scenery moves, and stop while opts.isCovered() says something covers the map.
+ * opts.layered = false draws everything into the one canvas instead (for a still picture, like the theme previews).
  *
  * Theme-facing API (what a theme hook may read or call on `v`):
  *   v.s, v.view {own, troops, fort, allied?, alive?, caps?}, v.detail (a human is playing: show militia and forts)
@@ -22,6 +26,8 @@
  *   v.colorOf(p), v.darkOf(p), v.toScreen(x, y), v.curve(a, b, bend), v.curvePt(c, t), v.lightDir()
  *   while building layers: v.lw(g) world transform, v.lsc(g) css-px transform, v.lat(g, wx, wy, s) upright sprite
  *     at a world point (1 unit = s css px, default one world unit), v.lpt(wx, wy) → css px, v.ls (layer scale)
+ *   while composing the ground: v.paints(i), false for a territory outside the boxes being repainted (keep what
+ *     depends on territory i's owner within BORDER_REACH css px of it)
  *   every frame: v.wt(ctx) world transform, v.st(ctx) css-px transform, v.at(ctx, x, y, s) css px origin at x, y
  */
 (function () {
@@ -31,12 +37,23 @@
   // the ground has a copy for the whole-island view and one for a zoomed-in camera (see _buildLayers): past this
   // zoom the zoomed copy is shown, and its borders are drawn as thick as they should look at ZOOM_REF
   const ZOOM_SWAP = 1.15, ZOOM_REF = 1.7;
+  // how far (css px) past a territory's edge a change of owner can show: its neighbors' realm edges along the border
+  const BORDER_REACH = 9;
+  // ms between frames: something moving the story (camera, effects, captures), only marks pulsing, only scenery
+  const PACE_BUSY = 10.5, PACE_MARKS = 30, PACE_SCENERY = 62;
+  // the animated sea is redrawn every SEA_REST ms, or after SEA_MOVING ms when the camera bares an edge of it; the
+  // compositor keeps it in place in between
+  const SEA_REST = 66, SEA_MOVING = 33;
+  // new sprite bitmaps one frame may render
+  const SPRITE_BUDGET = 4;
 
   class MapView {
     constructor(canvas, opts) {
       this.cv = canvas;
       this.ctx = canvas.getContext('2d');
       this.opts = opts || {};
+      this.layered = this.opts.layered !== false;
+      this.sea = null;
       this.now = this.opts.now || (() => performance.now());
       this.layer = this.opts.bubbleLayer || null;
       this.fx = [];        // transient effects
@@ -133,7 +150,7 @@
       for (const t of s.map.terr) for (const seg of t.coast) seg.forEach(([x, y], i) => (i ? this.coast.lineTo(x, y) : this.coast.moveTo(x, y)));
       this.borderPaths = s.map.borders.map(b => { const p = new Path2D(); b.pts.forEach(([x, y], i) => (i ? p.lineTo(x, y) : p.moveTo(x, y))); return p; });
       this.fx = []; this.arrows = []; this.planned = []; this.wipes.clear(); this.pulses.clear();
-      this.grounds = null;
+      this._dropGrounds();
       this.clearBubbles();
       this.resize();
     }
@@ -149,6 +166,12 @@
       this.W = w; this.H = h;
       this.cv.width = Math.round(w * this.dpr); this.cv.height = Math.round(h * this.dpr);
       this.cv.style.width = w + 'px'; this.cv.style.height = h + 'px';
+      if (this.layered) {
+        if (!this.sea) this.sea = { cv: this._layerCanvas(1, 1, this.cv), t: -1e9, tf: '' };
+        const S = this.sea;
+        S.cv.width = this.cv.width; S.cv.height = this.cv.height; S.ctx = S.cv.getContext('2d');
+        this._placeLayer(S.cv); S.t = -1e9; S.drawn = false;
+      }
       if (!this.s) return;
       const [x0, y0, x1, y1] = this.s.map.bbox;
       const p = this.pad;
@@ -258,31 +281,48 @@
         if (th.buildTop) { top = mk(); const o = top.getContext('2d'); o.lineJoin = 'round'; o.lineCap = 'round'; th.buildTop(o, this); }
         this.baseLayer = base; this.topLayer = top;
         // the ground (see _ground), composed in two copies: one at screen resolution with borders as thick as the
-        // whole-island view wants them, copied 1:1 while the camera rests there, and a sharp one at the layers'
+        // whole-island view wants them, shown 1:1 while the camera rests there, and a sharp one at the layers'
         // resolution with thinner borders for a zoomed-in camera, made only once the camera zooms in
-        this.grounds = {
-          flat: { w: W, h: H, ls: 1, z: 1, c: null, own: null, wipes: [], src: null },
-          zoom: { w: LW, h: LH, ls: this.ls, z: ZOOM_REF, c: null, own: null, wipes: [], src: [base, top] },
-        };
+        this._dropGrounds();
+        const copy = (w, h, ls, z, src) => ({ w, h, ls, z, src, c: null, to: null, stale: new Set(), own: null, wipes: new Map(), box: [], fix: null, tf: '', on: false });
+        this.grounds = { flat: copy(W, H, 1, 1, null), zoom: copy(LW, LH, this.ls, ZOOM_REF, [base, top]) };
+        if (this.sea) this.sea.t = -1e9;
       } catch (e) { this._themeFailed(e); return; }
       this.buildMs = performance.now() - t0;
     }
+    // a canvas of the given size; layered, it also goes into the page under `above` (the map canvas or the sea), where
+    // it covers the map's box and the camera moves it with a CSS transform
+    _layerCanvas(w, h, above) {
+      const c = document.createElement('canvas'); c.width = w; c.height = h;
+      if (!this.layered) return c;
+      c.setAttribute('aria-hidden', 'true');
+      Object.assign(c.style, { position: 'absolute', transformOrigin: '0 0', pointerEvents: 'none', willChange: 'transform', visibility: 'hidden' });
+      this._placeLayer(c);
+      this.cv.parentElement.insertBefore(c, above);
+      return c;
+    }
+    _placeLayer(c) {
+      Object.assign(c.style, { left: this.cv.offsetLeft + 'px', top: this.cv.offsetTop + 'px', width: this.W + 'px', height: this.H + 'px' });
+    }
+    _dropGrounds() {
+      for (const L of Object.values(this.grounds || {})) if (L.c && L.c.parentNode) L.c.remove();
+      this.grounds = null;
+    }
 
     // The ground: sea, land, the rulers' colors, scenery and borders. All of it changes only when land changes hands,
-    // so it is composed into one picture and a frame copies that one bitmap instead of repainting every layer
-    // (phones can't afford the repaint 60 times a second). While a capture wipes across a territory, only that
-    // territory and its neighbors (whose realm edges move with it) are repainted, and only until the wipe is done.
-    _ground(L, now) {
-      const own = this.view.own, prev = L.own, active = [...this.wipes.keys()];
-      let tids = null; // null: repaint everything
-      if (prev && prev.length === own.length) {
-        const dirty = new Set(active.concat(L.wipes));
-        let other = false;
-        for (let i = 0; i < own.length && !other; i++) if (own[i] !== prev[i] && !dirty.has(i)) other = true;
-        if (!other) { if (!dirty.size) return; tids = dirty; }
-      }
-      if (!L.c) {
-        L.c = document.createElement('canvas'); L.c.width = L.w; L.c.height = L.h;
+    // so it is composed once into a picture the camera moves around (phones can't afford repainting every layer 60
+    // times a second). When land changes hands, only the territories involved and their borders are repainted, once.
+    // A capture shows the old owner at first, and the new owner spreads from where the attack came in a growing
+    // circle, copied from a second picture of how things end (L.to). The circle is drawn on the map canvas, which is
+    // redrawn every frame anyway (see _drawReveals); the ground itself is only written when the capture ends, since
+    // changing a big canvas on screen makes the browser copy all of it.
+    // budget: repaint at most this many territories now (the rest on the next calls); returns whether it painted any
+    _ground(L, now, budget) {
+      const own = this.view.own, n = own.length, wipes = this.wipes;
+      let painted = false;
+      const first = !L.c;
+      if (first) {
+        L.c = this._layerCanvas(L.w, L.h, this.sea ? this.sea.cv : this.cv);
         // the static layers at this copy's size, shrunk once here so composing is always a 1:1 copy
         if (!L.src) L.src = [this.baseLayer, this.topLayer].map(img => {
           if (!img) return null;
@@ -292,51 +332,177 @@
           return c;
         });
       }
-      this._composeGround(L, now, tids);
-      L.own = own.slice();
-      // a wipe painted now gets one more repaint after it ends, to settle on the new owner
-      L.wipes = active;
+      // what changed hands since this copy was last painted (null: paint everything)
+      let changed = null;
+      if (!first && L.own && L.own.length === n) { changed = []; for (let i = 0; i < n; i++) if (own[i] !== L.own[i]) changed.push(i); }
+      if (!changed || changed.length) {
+        // a burst of captures is painted a territory or so a frame instead of all in one long frame; a capture's
+        // circle starts out tiny, so a frame or two of delay doesn't show
+        const batch = changed && budget ? changed.slice(0, budget) : changed;
+        const R = batch ? this._regions(L, batch) : null;
+        if (!L.to && wipes.size) {
+          // the first capture this copy shows: until now the picture shown was also how things end
+          L.to = document.createElement('canvas'); L.to.width = L.w; L.to.height = L.h;
+          if (R) L.to.getContext('2d').drawImage(L.c, 0, 0);
+        }
+        if (L.to && R && !wipes.size && !L.wipes.size) {
+          // nothing to reveal: paint the picture shown directly, which spares copying between two big canvases. The
+          // end picture catches up when idle; until then nothing reads it there, since a capture repaints its own
+          // boxes of it first and reads only those
+          this._compose(L, L.c, R, true, now);
+          for (const i of batch) L.stale.add(i);
+        } else {
+          if (L.to) {
+            this._compose(L, L.to, R, false, now);
+            if (!R) L.stale.clear();
+          }
+          // the picture shown takes the new borders from the end picture; a territory being captured keeps its old
+          // look until the circle reaches it
+          if (L.to && R) this._takeEnd(L, R);
+          else this._compose(L, L.c, R, true, now);
+        }
+        if (R) for (const i of batch) L.own[i] = own[i]; else L.own = own.slice();
+        painted = true;
+      }
+      if (!L.to) return painted;
+      // captures this copy showed half done that have finished since (it was off screen): show them done
+      for (const [i, w] of L.wipes) if (!wipes.has(i)) { this._reveal(L, i); L.wipes.delete(i); painted = true; }
+      L.revealing = [];
+      for (const [i, w] of wipes) {
+        if (L.own[i] !== own[i]) continue; // not painted into the end picture yet
+        const k = MapThemes.util.easeIO((now - w.t0) / w.dur);
+        if (k >= 1) { this._reveal(L, i); wipes.delete(i); L.wipes.delete(i); painted = true; }
+        else { L.revealing.push([i, w, k]); L.wipes.set(i, w); }
+      }
+      // all captures done: copy the end picture over each territory revealed, so no blended edge pixels stay behind
+      if (!L.wipes.size && L.fix) {
+        const g = L.c.getContext('2d');
+        g.save(); g.setTransform(1, 0, 0, 1, 0, 0);
+        for (const i of L.fix) { const [x, y, w, h] = this._box(L, i); if (w && h) g.drawImage(L.to, x, y, w, h, x, y, w, h); }
+        g.restore();
+        L.fix = null;
+        painted = true;
+      }
+      return painted;
     }
+    // while nothing moves, one step at a time: compose the ground copy that isn't on screen, so the next zoom (often a
+    // battle right after land changed hands) doesn't stall on it, and give each copy its end picture for captures
     _prepareGround() {
       if (!this.grounds || this.wipes.size || !this.s) return;
-      try { this._ground(this.cam.z < ZOOM_SWAP ? this.grounds.zoom : this.grounds.flat, this.now()); } catch (e) { this._themeFailed(e); }
+      const G = this.grounds, on = this.cam.z < ZOOM_SWAP ? G.flat : G.zoom, off = on === G.flat ? G.zoom : G.flat;
+      try {
+        const stale = L => !L.c || !L.own || L.own.some((p, i) => p !== this.view.own[i]);
+        if (stale(off)) { this._ground(off, this.now()); return; }
+        for (const L of [on, off]) {
+          if (!L.c || L.wipes.size || stale(L)) continue;
+          if (!L.to) {
+            L.to = document.createElement('canvas'); L.to.width = L.w; L.to.height = L.h;
+            L.to.getContext('2d').drawImage(L.c, 0, 0);
+            L.stale.clear();
+            return;
+          }
+          if (L.stale.size) { this._compose(L, L.to, this._regions(L, [...L.stale]), false, this.now()); L.stale.clear(); return; }
+        }
+      } catch (e) { this._themeFailed(e); }
     }
-    // repaint a ground copy (tids: just those territories and their neighbors)
-    _composeGround(L, now, tids) {
-      const c = L.c, g = c.getContext('2d'), th = this.theme, B = this.B, ls = L.ls, k = this.dpr * ls;
+    // the boxes, in a ground copy's pixels, that repainting these territories touches: each territory's own box and a
+    // margin, where its neighbors' realm edges along the shared border change too (themes keep what depends on an
+    // owner within BORDER_REACH css px of the territory). null when that is most of the picture anyway.
+    _regions(L, tids) {
+      const pad = BORDER_REACH * this.dpr * L.ls, rects = [];
+      let area = 0;
+      for (const t of tids) {
+        const b = this._box(L, t);
+        const x0 = Math.max(0, Math.floor(b[0] - pad)), y0 = Math.max(0, Math.floor(b[1] - pad));
+        const x1 = Math.min(L.w, Math.ceil(b[0] + b[2] + pad)), y1 = Math.min(L.h, Math.ceil(b[1] + b[3] + pad));
+        if (x1 > x0 && y1 > y0) { rects.push([x0, y0, x1 - x0, y1 - y0]); area += (x1 - x0) * (y1 - y0); }
+      }
+      return area > L.w * L.h * 0.7 ? null : rects;
+    }
+    // copy boxes R of the end picture into the one shown, except inside territories still being captured
+    _takeEnd(L, R) {
+      const g = L.c.getContext('2d'), B = this.B, s = this.dpr * L.ls;
       g.save();
       g.setTransform(1, 0, 0, 1, 0, 0);
-      if (tids) {
-        const terr = this.s.map.terr, all = new Set(tids);
-        for (const t of tids) for (const a of terr[t].adj) all.add(a);
-        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-        for (const t of all) for (const [wx, wy] of terr[t].poly) {
-          const X = (B.a * wx + B.c * wy + B.e) * k, Y = (B.b * wx + B.d * wy + B.f) * k;
-          if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y;
-        }
-        const pad = 8 * k;
-        g.beginPath(); g.rect(Math.floor(x0 - pad), Math.floor(y0 - pad), Math.ceil(x1 - x0 + pad * 2), Math.ceil(y1 - y0 + pad * 2)); g.clip();
+      g.beginPath(); for (const r of R) g.rect(r[0], r[1], r[2], r[3]); g.clip();
+      if (this.wipes.size) {
+        // everything around the map, minus the territories being captured (evenodd leaves them out)
+        g.setTransform(s * B.a, s * B.b, s * B.c, s * B.d, s * B.e, s * B.f);
+        const [x0, y0, x1, y1] = this.s.map.bbox, p = new Path2D();
+        p.rect(x0 - 1e4, y0 - 1e4, x1 - x0 + 2e4, y1 - y0 + 2e4);
+        for (const i of this.wipes.keys()) p.addPath(this.paths[i]);
+        g.clip(p, 'evenodd');
+        g.setTransform(1, 0, 0, 1, 0, 0);
       }
+      for (const r of R) g.drawImage(L.to, r[0], r[1], r[2], r[3], r[0], r[1], r[2], r[3]);
+      g.restore();
+    }
+    // a territory's bounding box in a ground copy's pixels
+    _box(L, t) {
+      if (L.box[t]) return L.box[t];
+      const B = this.B, k = this.dpr * L.ls;
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const [wx, wy] of this.s.map.terr[t].poly) {
+        const X = (B.a * wx + B.c * wy + B.e) * k, Y = (B.b * wx + B.d * wy + B.f) * k;
+        if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y;
+      }
+      x0 = Math.max(0, Math.floor(x0) - 2); y0 = Math.max(0, Math.floor(y0) - 2);
+      return (L.box[t] = [x0, y0, Math.max(0, Math.min(L.w, Math.ceil(x1) + 2) - x0), Math.max(0, Math.min(L.h, Math.ceil(y1) + 2) - y0)]);
+    }
+    // paint a ground copy into canvas c (L.c or L.to), all of it or just boxes R. shown: territories being captured
+    // keep their old owner (the circle of the new one is revealed over it); otherwise everything as it ends.
+    _compose(L, c, R, shown, now) {
+      if (R && !R.length) return;
+      const g = c.getContext('2d'), th = this.theme, B = this.B, ls = L.ls;
+      g.save();
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.fillStyle = th.backdrop || '#071c2e';
+      if (R) { g.beginPath(); for (const r of R) g.rect(r[0], r[1], r[2], r[3]); g.clip(); g.fill(); } else g.fillRect(0, 0, c.width, c.height);
       const [base, top] = L.src;
-      g.fillStyle = th.backdrop || '#071c2e'; g.fillRect(0, 0, c.width, c.height);
       g.drawImage(base, 0, 0);
       // theme hooks draw through v.wt / v.px: point them at this copy (the whole island, no camera) while composing,
-      // with lines sized for the zoom the copy is shown at
-      const keep = [this.M, this.scale, this.px, this._sx, this._sy];
+      // with lines sized for the zoom the copy is shown at; v.paints(i) tells them which territories fall in R
+      const keep = [this.M, this.scale, this.px, this._sx, this._sy, this.paints];
       this.M = { a: B.a * ls, b: B.b * ls, c: B.c * ls, d: B.d * ls, e: B.e * ls, f: B.f * ls };
       this.scale = this.baseScale * L.z; this.px = 1 / this.scale; this._sx = this._sy = 0;
+      if (R) this.paints = i => { const b = this._box(L, i); return R.some(r => b[0] <= r[0] + r[2] && b[1] <= r[1] + r[3] && b[0] + b[2] >= r[0] && b[1] + b[3] >= r[1]); };
       try {
         g.lineJoin = 'round'; g.lineCap = 'round';
-        this._paintOwners(g, th.paintOwner, now, !th.paintOwnerOver);
+        this._paintOwners(g, th.paintOwner, shown);
         if (top) { g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(top, 0, 0); }
-        if (th.paintOwnerOver) this._paintOwners(g, th.paintOwnerOver, now, true);
+        if (th.paintOwnerOver) this._paintOwners(g, th.paintOwnerOver, shown);
         this.wt(g); g.lineJoin = 'round'; g.lineCap = 'round';
         th.drawBorders(g, this);
         g.setLineDash([]);
       } finally {
-        [this.M, this.scale, this.px, this._sx, this._sy] = keep;
+        [this.M, this.scale, this.px, this._sx, this._sy, this.paints] = keep;
         g.restore();
       }
+    }
+    // every territory being painted in its owner's look; shown: a territory being captured still in its old owner's
+    _paintOwners(ctx, paint, shown) {
+      const terr = this.s.map.terr, th = this.theme, own = this.view.own;
+      this.wt(ctx);
+      for (let i = 0; i < terr.length; i++) {
+        if (!this.paints(i)) continue;
+        const w = shown ? this.wipes.get(i) : null;
+        paint.call(th, ctx, this, i, w ? w.from : own[i]);
+      }
+    }
+    // outside a ground repaint, every territory counts as painted
+    paints() { return true; }
+    // a capture done: show territory i as it ends in the ground copy
+    _reveal(L, i) {
+      const g = L.c.getContext('2d'), B = this.B, s = this.dpr * L.ls, b = this._box(L, i);
+      if (!b[2] || !b[3]) return;
+      g.save();
+      g.setTransform(s * B.a, s * B.b, s * B.c, s * B.d, s * B.e, s * B.f);
+      g.clip(this.paths[i]);
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.drawImage(L.to, b[0], b[1], b[2], b[3], b[0], b[1], b[2], b[3]);
+      g.restore();
+      // remember what was revealed, to copy over cleanly once every capture is done
+      (L.fix = L.fix || new Set()).add(i);
     }
     // a theme that throws (say, one you are writing) falls back to the classic look instead of breaking the map
     _themeFailed(e) {
@@ -406,29 +572,45 @@
 
     // ─────────── frame ───────────
     // At most ~60 frames a second (a 120 Hz phone would otherwise draw twice as often for nothing), ~30 while only
-    // the scenery moves (surf, ships, banners: nothing the story depends on), and none while something covers the map.
+    // marks pulse, ~15 while only the scenery moves (surf, ships, banners: nothing the story depends on), and none
+    // while something covers the map. Anything new (an effect, a capture, the camera setting off) draws at once.
     start() {
       if (this._raf) return;
       let last = -1e9;
       const loop = ts => {
         this._raf = requestAnimationFrame(loop);
         if (this.opts.isCovered && this.opts.isCovered()) return;
-        if (ts - last < (this._idle ? 30 : 10.5)) {
+        if (ts - last < PACE_BUSY) return;
+        if (ts - last < PACE_MARKS - 1 && this._pace(this.now()) > PACE_BUSY) {
           // a frame skipped while nothing moves: bring the ground copy that isn't on screen up to date, so the next
           // zoom (often a battle right after land changed hands) doesn't stall while it is composed
-          if (this._idle) this._prepareGround();
+          this._prepareGround();
           return;
         }
+        if (ts - last < PACE_SCENERY - 1 && this._pace(this.now()) > PACE_MARKS) return;
         last = ts;
         this.draw();
       };
       this._raf = requestAnimationFrame(loop);
     }
     stop() { cancelAnimationFrame(this._raf); this._raf = null; }
-    destroy() { this.stop(); this.ro.disconnect(); this.clearBubbles(); this.baseLayer = this.topLayer = this.grounds = null; }
+    destroy() {
+      this.stop(); this.ro.disconnect(); this.clearBubbles(); this._dropGrounds();
+      if (this.sea) { this.sea.cv.remove(); this.sea = null; }
+      this.baseLayer = this.topLayer = null;
+    }
+    // how soon the next frame is needed (ms): see start()
+    _pace(now) {
+      if (this.camT !== this._camTSeen) return PACE_BUSY;
+      const sp = this.spot && now - this.spot.t0 < this.spot.dur ? this.spot : null;
+      if (this._busy(now, sp)) return PACE_BUSY;
+      if (sp || this.marks.size || this.thinking.size) return PACE_MARKS;
+      return PACE_SCENERY;
+    }
     // is anything moving that should play smoothly? (camera, effects, captures, counts ticking, arrows, a player's input)
     _busy(now, sp) {
-      if (this._camMoving || this.fx.length || this.wipes.size || this.pulses.size || this.shake.amp || this.bubbles.size) return true;
+      if (this._camMoving || this.fx.length || this.wipes.size || this.pulses.size || this.shake.amp) return true;
+      for (const b of this.bubbles.values()) if (now - b.t0 < 600) return true; // a new speech bubble finds its place
       if (this.planned.length || this.targets.size || this.hover >= 0 || this.selected >= 0) return true;
       if (sp && (now - sp.t0 < 600 || sp.dur - (now - sp.t0) < 450)) return true;
       for (const a of this.arrows) if (now - a.t0 < a.dur) return true;
@@ -450,26 +632,8 @@
       this.ctx.drawImage(img, 0, 0);
     }
 
-    // paint every territory's owner look; last: this is the final pass, so finished capture wipes can go
-    _paintOwners(ctx, paint, now, last) {
-      const terr = this.s.map.terr, th = this.theme;
-      this.wt(ctx);
-      for (let i = 0; i < terr.length; i++) {
-        const w = this.wipes.get(i);
-        if (w) {
-          const k = MapThemes.util.easeIO((now - w.t0) / w.dur);
-          const disc = new Path2D(); disc.arc(w.o[0], w.o[1], 4 + k * 160, 0, TAU);
-          ctx.save(); ctx.clip(this.paths[i]);
-          ctx.save(); const outside = new Path2D(this.paths[i]); outside.addPath(disc); ctx.clip(outside, 'evenodd'); paint.call(th, ctx, this, i, w.from); ctx.restore();
-          ctx.clip(disc); paint.call(th, ctx, this, i, w.to);
-          ctx.restore();
-          if (k >= 1 && last) this.wipes.delete(i);
-        } else paint.call(th, ctx, this, i, this.view.own[i]);
-      }
-    }
-
     draw() {
-      try { this._frame(); } catch (e) { this._themeFailed(e); } finally { MapThemes.util.stamp.coarse = false; }
+      try { this._frame(); } catch (e) { this._themeFailed(e); } finally { const st = MapThemes.util.stamp; st.coarse = false; st.post = 1; st.budget = Infinity; }
     }
     _frame() {
       if (!this.s || !this.baseLayer || !this.grounds) return;
@@ -477,8 +641,11 @@
       const cam = this.cam, z0 = cam.z, x0 = cam.cx, y0 = cam.cy;
       this._stepCam(Math.min(100, rnow - (this.lastFrame || rnow)));
       this._camMoving = Math.abs(cam.z - z0) > 1e-4 || Math.abs(cam.cx - x0) > 0.05 || Math.abs(cam.cy - y0) > 0.05;
-      // sprites (towns, soldiers) change size every frame of a zoom: cache them in coarse steps until it settles
+      this._camTSeen = this.camT;
+      // sprites (towns, soldiers) change size every frame of a zoom: cache them in coarse steps until it settles; and
+      // a frame renders only a few new ones (the rest make do with a size already made, see MapThemes.util.stamp)
       MapThemes.util.stamp.coarse = this._camMoving;
+      MapThemes.util.stamp.budget = SPRITE_BUDGET;
       this.lastFrame = rnow;
       this.t = now; this.rt = rnow;
       const px = this.px;
@@ -488,14 +655,28 @@
         const k = 1 - (now - this.shake.t0) / 500;
         if (k > 0) { this._sx = (Math.random() - 0.5) * this.shake.amp * k * this.dpr; this._sy = (Math.random() - 0.5) * this.shake.amp * k * this.dpr; } else this.shake.amp = 0;
       }
-      // the ground layer covers the whole view at any zoom; only a shake can show what lies past its edge
-      if (this._sx || this._sy) { ctx.fillStyle = th.backdrop || '#071c2e'; ctx.fillRect(0, 0, this.cv.width, this.cv.height); }
       // sea, land, who owns what (a captured territory is wiped over in a growing circle), scenery, borders
-      const ground = this.cam.z < ZOOM_SWAP ? this.grounds.flat : this.grounds.zoom;
-      this._ground(ground, now);
-      this._layer(ground.c, ground.ls);
+      const zoomed = this.cam.z >= ZOOM_SWAP, ground = zoomed ? this.grounds.zoom : this.grounds.flat;
+      const other = zoomed ? this.grounds.flat : this.grounds.zoom;
+      // the copy on screen paints captures a territory a frame; in a frame where it paints nothing, the copy off screen
+      // catches up the same way, so a zoom right after land changed hands doesn't stall on it
+      if (!this._ground(ground, now, 1) && other.c && !this.wipes.size) this._ground(other, now, 1);
+      if (this.layered) {
+        // the ground and sea are canvases of their own under this one, moved by the compositor: this one only
+        // holds what moves
+        this._showGround(ground, other);
+        ctx.clearRect(0, 0, this.cv.width, this.cv.height);
+        this._drawReveals(ground);
+        this._drawSea(rnow);
+      } else {
+        // the ground covers the whole view at any zoom; only a shake can show what lies past its edge
+        if (this._sx || this._sy) { ctx.fillStyle = th.backdrop || '#071c2e'; ctx.fillRect(0, 0, this.cv.width, this.cv.height); }
+        this._layer(ground.c, ground.ls);
+        this._drawReveals(ground);
+        ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+        if (th.drawWater) { this.wt(ctx); th.drawWater(ctx, this); }
+      }
       ctx.lineJoin = 'round'; ctx.lineCap = 'round';
-      if (th.drawWater) { this.wt(ctx); th.drawWater(ctx, this); }
 
       const terr = this.s.map.terr;
       this.wt(ctx);
@@ -570,13 +751,14 @@
       for (const a of this.planned) { this.wt(ctx); th.drawArrow(ctx, this, a, 1, true); }
       // what stands on each territory, back to front so nearer things overlap farther ones
       this.R = Math.max(11, Math.min(19 + (this.cam.z - 1) * 7, this.scale * 17));
-      const sites = [];
+      const sites = [], m = Math.max(140, this.R * 7); // a site this far off screen can't reach into it
       for (let i = 0; i < terr.length; i++) {
         const target = this.view.troops[i];
         this.shown[i] += (target - this.shown[i]) * 0.18;
         if (Math.abs(target - this.shown[i]) < 0.05) this.shown[i] = target;
         const own = this.view.own[i], t = terr[i];
         const [x, y] = this.centerOf(i);
+        if (x < -m || y < -m || x > this.W + m || y > this.H + m) continue;
         const pulse = this.pulses.get(i);
         sites.push({
           i, t, x, y, own, n: Math.round(this.shown[i]), R: this.R,
@@ -588,7 +770,13 @@
         });
       }
       sites.sort((a, b) => a.y - b.y);
-      for (const site of sites) { this.st(ctx); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round'; th.drawSite(ctx, this, site); }
+      const stamp = MapThemes.util.stamp;
+      for (const site of sites) {
+        // a site pulsing (just hit) changes size every frame: stamp its usual bitmaps, scaled
+        stamp.post = site.pk;
+        this.st(ctx); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round'; th.drawSite(ctx, this, site);
+      }
+      stamp.post = 1;
       if (this.opts.labels !== false) for (const site of sites) { this.st(ctx); th.drawLabel(ctx, this, site); }
       // effects
       this.fx = this.fx.filter(f => {
@@ -627,7 +815,59 @@
         b.el.classList.toggle('below', below);
         b.el.style.setProperty('--tail', (x - left) + 'px');
       }
-      this._idle = !this._busy(now, sp);
+    }
+    // captures under way: inside each one's circle, the territory as it ends, copied from the end picture where the
+    // camera shows the ground (just above it, on the map canvas)
+    _drawReveals(L) {
+      if (!L.revealing || !L.revealing.length) return;
+      const ctx = this.ctx, cz = this.camX, d = this.dpr, k = cz.z / L.ls;
+      for (const [i, w, e] of L.revealing) {
+        const b = this._box(L, i);
+        if (!b[2] || !b[3]) continue;
+        ctx.save();
+        this.wt(ctx);
+        ctx.clip(this.paths[i]);
+        ctx.beginPath(); ctx.arc(w.o[0], w.o[1], 4 + e * 160, 0, TAU); ctx.clip();
+        ctx.setTransform(k, 0, 0, k, d * cz.tx + this._sx, d * cz.ty + this._sy);
+        ctx.drawImage(L.to, b[0], b[1], b[2], b[3], b[0], b[1], b[2], b[3]);
+        ctx.restore();
+      }
+    }
+    // where the camera puts the ground copy on screen: a CSS transform the compositor applies (plus a shake)
+    _showGround(L, other) {
+      const { z, tx, ty } = this.camX, d = this.dpr;
+      const tf = `matrix(${z},0,0,${z},${tx + this._sx / d},${ty + this._sy / d})`;
+      if (L.tf !== tf) { L.c.style.transform = tf; L.tf = tf; }
+      if (!L.on) { L.c.style.visibility = 'visible'; L.on = true; }
+      if (other.on && other.c) { other.c.style.visibility = 'hidden'; other.on = false; }
+    }
+    // the animated sea (theme.drawWater) on its own canvas, redrawn ~15 times a second; in between, a CSS transform
+    // keeps the last drawing where the camera has moved it (a shake just shifts it)
+    _drawSea(rnow) {
+      const S = this.sea, th = this.theme;
+      if (!S) return;
+      const { z, tx, ty } = this.camX, d = this.dpr, X = tx + this._sx / d, Y = ty + this._sy / d;
+      if (!th.drawWater) {
+        if (S.drawn) { S.ctx.clearRect(0, 0, S.cv.width, S.cv.height); S.drawn = false; S.cv.style.visibility = 'hidden'; }
+        return;
+      }
+      // redraw on schedule, or sooner when the camera has moved the last drawing far enough to bare an edge of the view
+      // (zooming out or panning; zooming in only stretches it)
+      let due = rnow - S.t >= SEA_REST - 1;
+      if (!due && S.drawn && this._camMoving && rnow - S.t >= SEA_MOVING - 1) {
+        const k = z / S.z, x0 = X - k * S.x, y0 = Y - k * S.y;
+        due = x0 > 2 || y0 > 2 || x0 + k * this.W < this.W - 2 || y0 + k * this.H < this.H - 2;
+      }
+      if (due) {
+        const g = S.ctx;
+        g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, S.cv.width, S.cv.height);
+        g.lineJoin = 'round'; g.lineCap = 'round';
+        this.wt(g); th.drawWater(g, this);
+        S.t = rnow; S.z = z; S.x = X; S.y = Y;
+        if (!S.drawn) { S.cv.style.visibility = 'visible'; S.drawn = true; }
+      }
+      const k = z / S.z, tf = `matrix(${k},0,0,${k},${X - k * S.x},${Y - k * S.y})`;
+      if (S.tf !== tf) { S.cv.style.transform = tf; S.tf = tf; }
     }
   }
 

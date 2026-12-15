@@ -43,7 +43,7 @@ The screen is built to be watched like TV, phone first, and shows only what tell
 - **The camera follows the action.** Battles zoom in before the blow lands, and the scoreboard counts glory up one battle at a time so it never spoils the round.
 - **Everything else is one tap away.** The chat button opens the full transcript (with a Lies filter) and the rulers: who is fighting, allied with and lying to whom, plus the map key. The game pauses while it's open.
 
-**Smooth on phones.** The map is drawn for a phone's budget: the landscape, the rulers' colors and the borders are painted once and only repainted where land changes hands, towns and soldiers are stamped from pre-drawn sprites, and the frame rate drops to 30 while nothing but the surf and the banners move. Nothing behind the panels is blurred on a phone, and the map stops drawing while the transcript covers it.
+**Smooth on phones.** The map is drawn for a phone's budget. The landscape, the rulers' colors and the borders are painted once onto their own layer, which the browser slides and scales as the camera zooms. Only the land around a captured territory is repainted, one territory a frame. Towns and whole armies are stamped from pre-drawn sprites. The surf is redrawn about 15 times a second, and the frame rate drops while nothing but the surf and the banners move. Nothing behind the panels is blurred on a phone, and the map stops drawing while the transcript covers it.
 
 When you play yourself, the map adds neutral militia and fort levels (one turret per level), since you need them to plan attacks. Hover or tap a territory for the exact numbers.
 
@@ -92,7 +92,7 @@ node test/terrain.test.mjs   # landscape and map-theme tests
 | Path | What it is |
 |---|---|
 | `js/engine.js` | Pure, deterministic rules: island generation (relaxed Voronoi cells with shared wiggly borders), the gold economy, combat, alliances, the bot AI and its spending doctrines, prompts, parsing and validation, plus the per-round match record, key moments, rivalries and the analyst prompt. No DOM, no network. |
-| `js/render.js` | Canvas map core: the zooming camera that follows the action, the cached ground (terrain, owner colors and borders composed once per change of hands), territory wipes, selection, effect timing, frame pacing and speech bubbles. Everything it draws is delegated to the active map theme. |
+| `js/render.js` | Canvas map core: the zooming camera that follows the action, the cached ground (terrain, owner colors and borders composed once per change of hands, on layers the browser moves as the camera zooms), territory wipes, selection, effect timing, frame pacing and speech bubbles. Everything it draws is delegated to the active map theme. |
 | `js/terrain.js` | Pure, deterministic landscape generated from the map: height and biomes, forests, hills and peaks, lakes, rivers that run to the sea, roads between towns, farmland, ships. No DOM. |
 | `js/themes/` | Map styles. `index.js` is the theme registry and shared drawing helpers; `classic.js`, `medieval.js` and `parchment.js` are the built-in styles. |
 | `js/ui.js` | Match flow and the beat-by-beat broadcast (a pausable game clock drives every animation and reading time), scoreboard, war-room transcript and lies filter, rulers panel, human play, setup, victory screen, post-game analysis and replay. |
@@ -130,9 +130,9 @@ A theme decides how everything on the map looks; the camera, animation timing an
 | Hook | Draws |
 |---|---|
 | `buildBase(g, v)`, `buildTop(g, v)` | Static layers, cached until the map or view size changes: sea and ground under the ruler colors, then scenery above them (trees, mountains). `v.terrain` has the generated landscape. |
-| `drawWater(ctx, v)` | Animated water each frame (foam, ships). |
+| `drawWater(ctx, v)` | Animated water (foam, ships), on its own canvas over the ground, redrawn about 15 times a second. Set it to `null` for a still sea. |
 | `paintOwner(ctx, v, i, p)`, `paintOwnerOver(...)` | Tinting territory `i` in ruler `p`'s color, under and over the scenery layer. Cached with the ground until land changes hands, so no animation here. |
-| `drawBorders(ctx, v)` | Borders between territories and realms. Cached like the owner colors. |
+| `drawBorders(ctx, v)` | Borders between territories and realms. Cached like the owner colors. Only the land around territories that changed hands is repainted, so skip territories where `v.paints(i)` is false, and keep whatever depends on a territory's owner within 9 css px of it. |
 | `drawSite(ctx, v, site)`, `drawLabel(ctx, v, site)` | A territory's town or castle, army, gold mine and crown, and its name. |
 | `drawArrow`, `drawAlliance`, `drawLetter`, `drawThinking` | Planned and live attacks, alliance links, private messages in flight, and rulers who are still thinking. |
 | `fx.march`, `fx.burst`, `fx.float`, `fx.ring`, `fx.env` | Marching armies, battles, floating score text, pulses, letters. |

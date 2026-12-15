@@ -1801,7 +1801,7 @@
     // a live preview of this very island in each style
     requestAnimationFrame(() => $$('.theme-card', back).forEach(card => {
       if (!App.g) return;
-      const pv = new MapView($('canvas', card), { theme: card.dataset.theme, applyCss: false, labels: false, allowRotate: false, pad: { t: 6, r: 6, b: 6, l: 6 } });
+      const pv = new MapView($('canvas', card), { theme: card.dataset.theme, applyCss: false, labels: false, allowRotate: false, layered: false, pad: { t: 6, r: 6, b: 6, l: 6 } });
       pv.setGame(App.g);
       const v = App.mv.view;
       pv.view = { own: v.own.slice(), troops: v.troops.slice(), fort: (v.fort || App.g.fort).slice(), allied: v.allied, alive: v.alive, caps: v.caps };

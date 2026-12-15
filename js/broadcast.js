@@ -13,6 +13,7 @@
     view.caps = players.map(p => p.capital);
     view.alive = players.map(p => p.alive);
     view.allied = s.allied.map(row => row.slice());
+    view.gates = current.before.own;
     return { ...s, ...view, players, chronicle, vaults: current.vaults?.slice(), history: s.history.slice(), messages: s.messages.map(m => ({ ...m })) };
   }
 
@@ -36,7 +37,16 @@
         p.stats.betrayals++;
         board.allied[e.pid][e.victim] = board.allied[e.victim][e.pid] = false;
         break;
-      case 'battle': if (e.glory) board.players[e.winner].glory += e.glory; break;
+      case 'clash':
+        if (board.inFlight) for (const m of board.inFlight) {
+          if (m.from === e.a.from && m.to === e.a.to || m.from === e.b.from && m.to === e.b.to) m.troops = e.winner===m.pid ? e.left : 0;
+        }
+        break;
+      case 'reinforce':
+      case 'battle':
+        if (board.inFlight) board.inFlight = board.inFlight.filter(m => m.to !== e.tid);
+        if (e.glory) board.players[e.winner].glory += e.glory;
+        break;
       case 'relocated': board.caps[e.pid] = p.capital = e.to; break;
       case 'eliminated':
         board.alive[e.pid] = p.alive = false;
@@ -165,7 +175,7 @@
     const betray = events.find(e => e.type === 'betrayal' && e.pid === pid);
     const label = betray ? 'Betrayal' : caps ? 'Capital rush' : doubled ? 'Double down'
       : targets.includes(c.beacon.tid) ? c.before.own[c.beacon.tid] === pid ? 'Beacon defense' : 'Beacon run'
-      : moves.length > targets.length ? 'Pincer move' : targets.length > 1 ? 'Split push'
+      : s.siege && targets.some(t=>c.before.own[t]!==pid && E.pincer(moves,pid,t)) ? 'Pincer attempt' : targets.length > 1 ? 'Split push'
       : moves.some(m => m.attack) ? moves[0].target < 0 ? 'Expansion' : 'Raid'
       : spend?.forts.length ? 'Digging in' : moves.length ? 'Regroup' : spend ? 'Building up' : 'Hold position';
     const results = [];
@@ -187,8 +197,15 @@
     const [first, second] = e.forces;
     if (first.pow === second.pow) return 'Tied on power. The defender keeps the land with nobody left.';
     if (!second.pow) return 'Unguarded. The entire force gets through.';
+    if (first.flank && first.pow - first.troops <= second.pow) return `Two roads added ${first.troops} power. Without the pincer: ${first.pow - first.troops} against ${second.pow}. ${e.left === 1 ? 'One survivor.' : `${e.left} survived.`}`;
+    if (e.gate && !e.gate.wall && !first.def) {
+      const defender=e.forces.find(f=>f.def);
+      if (defender.pow+defender.troops>=first.pow) return `Encirclement cost the defense ${defender.troops} power. With the wall, the capital holds.`;
+    }
+    if (first.def && e.gate?.wall && first.pow-first.troops < second.pow) return `The outer wall adds ${first.troops} power. Without it, the capital falls.`;
+    if (first.flank) return `Two columns arrived together for +${first.troops} power. ${e.left} survived.`;
     if (first.pow - second.pow === 1 && !first.def && first.troops < second.troops) return `Outnumbered ${first.troops} to ${second.troops}, the attackers win by one power. Only one soldier survives.`;
-    if (first.def && first.troops * 2 < second.pow && second.pow !== e.forces[2]?.pow) return `The fort adds ${first.pow - first.troops * 2} power. Without it, the defense falls.`;
+    if (first.def && first.troops * 2 < second.pow && second.pow !== e.forces[2]?.pow) return `The defenses add ${first.pow - first.troops * 2} power. Without them, the town falls.`;
     if (!first.def && first.troops * 2 <= second.pow) return `The upgrade adds ${first.pow - first.troops * 2} power and flips the result.`;
     return `A margin of ${first.pow - second.pow} power. ${e.left === 1 ? 'Just one survivor.' : `${e.left} soldiers survive.`}`;
   }

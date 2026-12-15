@@ -322,7 +322,8 @@
       for (const a of map.terr[t].adj) { const j = pool.indexOf(a); if (j >= 0) pool.splice(j, 1); }
     }
     const s = {
-      v: 5, seed, round: 1, maxRounds: opts.maxRounds || 12, beacon: null,
+      v: 6, seed, round: 1, maxRounds: opts.maxRounds || 12, beacon: null,
+      siege: !!opts.siege, // old recordings use the original battle rules
       gloryGoal: opts.gloryGoal || gloryGoalFor(P),
       map,
       own: Array(N).fill(-1),
@@ -359,13 +360,36 @@
   const tname = (s, t) => 'T' + (t + 1) + ' ' + T(s, t).name;
   function territoriesOf(s, p) { const out = []; for (let i = 0; i < s.own.length; i++) if (s.own[i] === p) out.push(i); return out; }
   function landCounts(s) { const c = s.players.map(() => 0); s.own.forEach(o => { if (o >= 0) c[o]++; }); return c; }
-  function troopTotals(s) { const c = s.players.map(() => 0); s.own.forEach((o, i) => { if (o >= 0) c[o] += s.troops[i]; }); return c; }
+  function troopTotals(s) {
+    const c = s.players.map(() => 0);
+    s.own.forEach((o, i) => { if (o >= 0) c[o] += s.troops[i]; });
+    // On the broadcast board some columns are between towns until their fight airs.
+    for (const m of s.inFlight || []) c[m.pid] += m.troops;
+    return c;
+  }
   function isAdjacent(s, a, b) { return T(s, a).adj.includes(b); }
   // gold a territory pays its owner each round: capitals and mines 3, other land 1, neutral land nothing
   function incomeOfTerr(s, t) { return s.own[t] < 0 ? 0 : (T(s, t).rich || T(s, t).capitalOf >= 0 || T(s, t).formerCapital) ? RICH_INCOME : LAND_INCOME; }
   function incomeOf(s, pid) { let g = 0; for (let t = 0; t < s.own.length; t++) if (s.own[t] === pid) g += incomeOfTerr(s, t); return g; }
   function attackStrength(s, pid) { return BASE_STRENGTH + (pid >= 0 ? s.players[pid].weapons : 0); }
-  function defenseStrength(s, t) { return BASE_STRENGTH + (s.fort[t] || 0); }
+  // Lock the road network before movement. A capture elsewhere this round cannot
+  // improve an assault just because its territory ID resolved first.
+  function gateAt(s, t, own = s.own) {
+    if (!s.siege || own[t] < 0 || s.players[own[t]].capital !== t) return null;
+    const roads = new Map();
+    for (const n of T(s,t).adj) {
+      const id = own[n];
+      if (id < 0 || id === own[t]) continue;
+      if (!roads.has(id)) roads.set(id, []);
+      roads.get(id).push(n);
+    }
+    const besiegers = [...roads].filter(([, paths]) => paths.length >= 2).map(([id]) => id);
+    return { wall: besiegers.length ? 0 : 1, besiegers };
+  }
+  function defenseStrength(s, t, own) { return BASE_STRENGTH + (s.fort[t] || 0) + (gateAt(s, t, own)?.wall || 0); }
+  function pincer(moves, pid, tid) {
+    return new Set(moves.filter(m => m.to === tid && m.pid === pid && m.troops >= 2).map(m => m.from)).size >= 2;
+  }
   // what it takes to win a territory: its defensive power, and the soldiers an attacker with strength str must bring
   function defensePower(s, t, troops) { return (troops == null ? s.troops[t] : troops) * defenseStrength(s, t); }
   function soldiersToTake(s, t, str, troops) { return Math.floor(defensePower(s, t, troops) / str) + 1; }
@@ -659,8 +683,12 @@
       }
       // power = soldiers × strength. Defenders fight with 2 + the fort's level, attackers with 2 + their weapons level.
       const fort = s.fort[t];
-      const forces = [{ pid: def, troops: garrison, str: defenseStrength(s, t), def: true }];
-      for (const [pid, n] of atk) forces.push({ pid, troops: n, str: attackStrength(s, pid), def: false });
+      const gate = gateAt(s, t, own0);
+      const forces = [{ pid: def, troops: garrison, str: defenseStrength(s, t, own0), def: true }];
+      for (const [pid, n] of atk) {
+        const flank = s.siege && pincer(arrivals, pid, t);
+        forces.push({ pid, troops: n, str: attackStrength(s, pid) + Number(flank), def: false, flank });
+      }
       for (const f of forces) f.pow = f.troops * f.str;
       forces.sort((x, y) => (y.pow - x.pow) || (y.def - x.def) || (x.pid - y.pid));
       const top = forces[0], second = forces[1];
@@ -693,7 +721,7 @@
         s.players[def].glory += glory;
         s.players[def].stats.holds++;
       }
-      ev.push({ type: 'battle', tid: t, defender: def, forces: forces.map(f => ({ pid: f.pid, troops: f.troops, str: f.str, pow: f.pow, def: f.def })), fort, winner, left, captured, capital, glory });
+      ev.push({ type: 'battle', tid: t, defender: def, forces, fort, gate, winner, left, captured, capital, glory });
     }
 
     // capitals that fell. A ruler that stormed another capital in the same round moves its court there and fights on;
@@ -787,7 +815,7 @@
         ? `${P(e.a.pid)} (${powerText(e.a)}) and ${P(e.b.pid)} (${powerText(e.b)}) annihilated each other on the ${T(s, e.a.from).name}/${T(s, e.b.from).name} border.`
         : `${P(e.a.pid)} (${powerText(e.a)}) and ${P(e.b.pid)} (${powerText(e.b)}) clashed on the ${T(s, e.a.from).name}/${T(s, e.b.from).name} border; ${P(e.winner)} pushed through with ${e.left}.`;
       case 'battle': {
-        const vs = e.forces.map(f => `${P(f.pid)} ${powerText(f)}${f.def && e.fort ? ` behind a level ${e.fort} fort` : ''}`).join(' vs ');
+        const vs = e.forces.map(f => `${P(f.pid)} ${powerText(f)}${f.flank ? ' (pincer)' : ''}${f.def && e.fort ? ` behind a level ${e.fort} fort` : ''}${f.def && e.gate ? e.gate.wall ? ' + wall' : ' (encircled)' : ''}`).join(' vs ');
         if (e.captured) return `${P(e.winner)} ${e.capital ? 'stormed the capital' : 'captured'} ${tname(s, e.tid)}${e.defender >= 0 ? ' from ' + P(e.defender) : ''} (${vs}); ${e.left} left${e.glory ? `. +${e.glory} glory` : ''}.`;
         return `${tname(s, e.tid)} held for ${P(e.defender)} (${vs}); ${e.left} left${e.glory ? `. +${e.glory} glory for the defense` : ''}.`;
       }
@@ -852,6 +880,8 @@
       `- MOVES: up to ${MAX_MOVES}. A move sends soldiers from a territory you own to an ADJACENT territory. Into your own land = reinforce. Into anyone else's land = attack. Territories can be left empty.`,
       `- BATTLES: every soldier has strength ${BASE_STRENGTH}. Attacking soldiers add their ruler's weapons level. Defending soldiers add the fort level of the territory they defend (weapons do not help on defense; forts do not help on attack). POWER = soldiers × strength. All forces arriving at a territory fight: the most powerful side wins and loses soldiers worth the runner-up's power (survivors = (its power − runner-up power) ÷ its strength, rounded up). A tie means the defender keeps the land with nobody left. If two rulers attack each other across the same border, they clash on that border first, both as attackers. Example: 10 attackers with weapons 1 (power 30) hit 6 defenders behind a level 2 fort (power 24): the attacker wins with 2 survivors.`,
       `- Capture an enemy CAPITAL and you absorb their whole empire and their unspent gold. Lose your own capital and you are eliminated, unless you stormed another capital that same round: then your court moves there and you fight on. Every capital starts with a level 1 fort.`,
+      ...(s.siege ? [`- SIEGE: Capital defenders get an extra +1 strength for the outer wall, unless ONE rival owns at least TWO adjacent territories before orders. This encirclement removes the wall for all attackers that round. Fort levels still count. Retake a road to restore the wall next round.`,
+        `- PINCER: At any town, if at least 2 of YOUR soldiers arrive on EACH of two or more different attack routes, all your attackers there get +1 strength this battle. Count survivors after border clashes, never allies or reinforcements. Consider recruiting on two fronts to make this happen.`] : []),
       `- Alliances form when two rulers offer an alliance to each other (same round, or answering last round's offer). Attacking an ally is allowed but breaks the alliance and is announced to everyone as a BETRAYAL.`,
       ...(s.vaults ? [`- PACT VAULT: One ally and one offer at a time. New choices supersede old offers. Each pact gets ${VAULT_DEPOSIT} gold in a locked vault before orders each round. Openly break at diplomacy to split the existing pot immediately, or stay loyal for ${VAULT_TERM} rounds to split it automatically and end the pact. Betray and capture ANY of your ally's land to steal the whole pot after battle. Fail and your ally gets it. Mutual betrayal burns it. Otherwise a sole survivor inherits. Only paid-out gold counts.`] : []),
       `- GLORY is the only score. Capture a territory from another ruler: +${CAPTURE_GLORY} glory (once per territory). Beat back another ruler's attack of ${HOLD_MIN}+ soldiers on your land: +${HOLD_GLORY} glory. Storm a rival's capital: +${CAPITAL_GLORY} glory. Claiming neutral land earns no capture glory.`,
@@ -891,7 +921,11 @@
       const o = s.own[t.id];
       const tags = [];
       if (s.beacon?.tid === t.id) tags.push('BEACON');
-      if (t.capitalOf >= 0 && o === t.capitalOf) tags.push('CAPITAL');
+      if (t.capitalOf >= 0 && o === t.capitalOf) {
+        tags.push('CAPITAL');
+        const gate = gateAt(s, t.id);
+        if (gate) tags.push(gate.wall ? 'wall +1' : `encircled by ${gate.besiegers.map(i => pname(s,i)).join(', ')}: no wall`);
+      }
       else if (t.capitalOf >= 0 || t.formerCapital) tags.push('former capital, pays 3');
       if (t.rich) tags.push('★gold mine');
       const adj = t.adj.map(a => `T${a + 1}(${s.own[a] < 0 ? 'neutral' : 'P' + (s.own[a] + 1)}:${s.troops[a]}${s.fort[a] ? ',f' + s.fort[a] : ''})`).join(' ');
@@ -977,6 +1011,7 @@
       '',
       'YOUR TERRITORIES',
       mine.length ? mine.join('\n') : '(none)',
+      s.siege ? 'PINCER OPPORTUNITIES (send at least 2 from each of two origins): ' + (s.map.terr.filter(t => s.own[t.id] !== pid && t.adj.filter(i => s.own[i] === pid).length >= 2).map(t => tname(s,t.id)).join(', ') || 'none') : '',
       '',
       `YOUR TREASURY: ${p.gold} gold. Soldiers cost ${SOLDIER_COST} each, a fort level costs ${FORT_COST}, ${next}. Your attack strength is ${attackStrength(s, pid)} per soldier.`,
       '',
@@ -1771,7 +1806,7 @@
   return {
     MAX_MOVES, MAX_BUILDS, BASE_STRENGTH, MAX_LEVEL, SOLDIER_COST, FORT_COST, forgeCost, RICH_INCOME, LAND_INCOME, START_GOLD, DOCTRINES, CAPTURE_GLORY, CAPITAL_GLORY, HOLD_GLORY, HOLD_MIN, gloryGoalFor, COLORS, PERSONAS, BOT_NAMES, BOT_PERSONAS,
     makeRng, hashStr, generateMap, createGame, beginRound, canDouble, BEACON_GLORY, FINAL_GLORY, VAULT_DEPOSIT, VAULT_TERM, HOUSES, applyTalk, applyOrders, checkVictory,
-    territoriesOf, landCounts, troopTotals, gloryOf, rankings, victoryText, neighborsOf, leadOf, leadText, standingOf, incomeOf, incomeOfTerr, attackStrength, defenseStrength, defensePower, soldiersToTake, fortCount, doctrineOf, spendText, isAdjacent, bfsDist,
+    territoriesOf, landCounts, troopTotals, gloryOf, rankings, victoryText, neighborsOf, leadOf, leadText, standingOf, incomeOf, incomeOfTerr, attackStrength, defenseStrength, defensePower, gateAt, pincer, soldiersToTake, fortCount, doctrineOf, spendText, isAdjacent, bfsDist,
     describe, rulesText, buildTalkPrompt, buildOrdersPrompt, parseJSONLoose, validateTalk, validateOrders,
     resolvePlayer, resolveTerr, mockTalk, mockOrders, buildAnalysisPrompt, parseAnalysis, keyMoments, relations, normTruth, isLie, liesOf,
   };

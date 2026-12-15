@@ -150,6 +150,7 @@
       for (const t of s.map.terr) for (const seg of t.coast) seg.forEach(([x, y], i) => (i ? this.coast.lineTo(x, y) : this.coast.moveTo(x, y)));
       this.borderPaths = s.map.borders.map(b => { const p = new Path2D(); b.pts.forEach(([x, y], i) => (i ? p.lineTo(x, y) : p.moveTo(x, y))); return p; });
       this.fx = []; this.arrows = []; this.planned = []; this.wipes.clear(); this.pulses.clear();
+      this.engagement = null; this.story = null; this.travel = null; this.camT = null; this.roadTarget = null;
       this.spot = null; this.hl = this.selected = this.hover = -1; this.targets.clear();
       this._dropGrounds();
       this.clearBubbles();
@@ -194,7 +195,7 @@
       this.cam = { cx: this.V[0], cy: this.V[1], z: 1 };
       this._applyCam();
       this._buildLayers();
-      if (this.camT && this.camT.tids) this.focus(this.camT.tids, this.camT.opts);
+      if (this.story) this.focus(this.story.tids, { ...this.story.opts, instant: true });
     }
     // effective transform = camera ∘ base fit. Everything that draws or picks goes through this.M.
     _applyCam() {
@@ -208,32 +209,53 @@
     // frame these territories (null: back to the whole island)
     focus(tids, opts) {
       opts = opts || {};
-      if (this.opts.reduced) tids = null;
-      if (!this.s || !tids || !tids.length || !this.B) { this.camT = null; return; }
+      this.story = tids?.length ? { tids, opts: { ...opts, instant:false } } : null;
+      if (this.opts.reduced || this.wide) tids = null;
+      if (!this.s || !tids || !tids.length || !this.B) { this.pan(null, opts.instant); return; }
       const B = this.B;
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-      for (const t of tids) for (const [wx, wy] of this.s.map.terr[t].poly) {
+      for (const t of tids) for (const [wx, wy] of (opts.front ? [this.s.map.terr[t].c] : this.s.map.terr[t].poly)) {
         const X = B.a * wx + B.c * wy + B.e, Y = B.b * wx + B.d * wy + B.f;
         x0 = Math.min(x0, X); x1 = Math.max(x1, X); y0 = Math.min(y0, Y); y1 = Math.max(y1, Y);
       }
-      const pad = opts.pad != null ? opts.pad : 40, maxZ = opts.maxZ || 2;
+      const pad = opts.pad ?? (opts.front ? Math.min(112, this.W*.22, this.H*.24) : 40), maxZ = opts.maxZ || (opts.front ? 2.38 : 1.65);
       const z = Math.max(1, Math.min(maxZ, (this.W - pad * 2) / Math.max(1, x1 - x0), (this.H - pad * 2) / Math.max(1, y1 - y0)));
-      this.camT = { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, z, tids: tids.slice(), opts };
-      if (opts.instant) { Object.assign(this.cam, { cx: this.camT.cx, cy: this.camT.cy, z }); this._clampCam(); this._applyCam(); }
+      this.pan({ cx:(x0+x1)/2, cy:(y0+y1)/2, z },opts.instant);
+    }
+    pan(to,instant) {
+      if (!this.V) return;
+      const dest=to || { cx:this.V[0], cy:this.V[1], z:1 };
+      const old=this.camT;
+      if (!instant && old && Math.abs(dest.z-old.z)<.025 && Math.hypot(dest.cx-old.cx,dest.cy-old.cy)<4) return;
+      this.camT=dest;
+      const distance=Math.hypot(dest.cx-this.cam.cx,dest.cy-this.cam.cy);
+      this.travel={ from:{...this.cam}, start:this.now(), duration:Math.min(1800,880+distance*.9+Math.abs(dest.z-this.cam.z)*310) };
+      if (instant || this.opts.reduced) { this.cam={...dest}; this.travel=null; this._clampCam(); this._applyCam(); }
+    }
+    overview(on) {
+      this.wide=on;
+      this.focus(this.story?.tids, { ...this.story?.opts, instant:true });
+    }
+    engage(shot) {
+      this.clearArrows(); this.spot=null;
+      this.engagement = {shot, start:this.now()};
+      this.focus(shot.ids,{front:true});
+    }
+    disengage() {
+      this.engagement=null;
     }
     _clampCam() {
       const c = this.cam, V = this.V, z = c.z;
       c.cx = Math.max(V[0] / z, Math.min(this.W - (this.W - V[0]) / z, c.cx));
       c.cy = Math.max(V[1] / z, Math.min(this.H - (this.H - V[1]) / z, c.cy));
     }
-    _stepCam(dt) {
-      const t = this.camT || { cx: this.V[0], cy: this.V[1], z: 1 }, c = this.cam;
-      const k = 1 - Math.exp(-dt / 330);
-      c.z += (t.z - c.z) * k; c.cx += (t.cx - c.cx) * k; c.cy += (t.cy - c.cy) * k;
-      // settle exactly once close: a camera at rest copies the ground 1:1 instead of resampling it every frame
-      if (Math.abs(t.z - c.z) < 0.001) c.z = t.z;
-      if (Math.abs(t.cx - c.cx) < 0.05) c.cx = t.cx;
-      if (Math.abs(t.cy - c.cy) < 0.05) c.cy = t.cy;
+    _stepCam(now) {
+      if (!this.travel) return;
+      const {from,start,duration}=this.travel, t=this.camT, c=this.cam;
+      const u=Math.max(0,Math.min(1,(now-start)/duration));
+      const k=u*u*u*(u*(u*6-15)+10);
+      c.z=from.z+(t.z-from.z)*k; c.cx=from.cx+(t.cx-from.cx)*k; c.cy=from.cy+(t.cy-from.cy)*k;
+      if (u>=1) this.travel=null;
       this._clampCam();
       this._applyCam();
     }
@@ -611,7 +633,7 @@
     }
     // is anything moving that should play smoothly? (camera, effects, captures, counts ticking, arrows, a player's input)
     _busy(now, sp) {
-      if (this._camMoving || this.fx.length || this.wipes.size || this.pulses.size || this.shake.amp) return true;
+      if (this.travel || this.engagement || this._camMoving || this.fx.length || this.wipes.size || this.pulses.size || this.shake.amp) return true;
       for (const b of this.bubbles.values()) if (now - b.t0 < 600) return true; // a new speech bubble finds its place
       if (this.planned.length || this.targets.size || this.hover >= 0 || this.selected >= 0) return true;
       if (sp && (now - sp.t0 < 600 || sp.dur - (now - sp.t0) < 450)) return true;
@@ -640,8 +662,16 @@
     _frame() {
       if (!this.s || !this.baseLayer || !this.grounds) return;
       const ctx = this.ctx, th = this.theme, now = this.now(), rnow = performance.now();
+      const film=this.engagement;
+      if (film && !film.close && !film.fixed && now-film.start>=1550 && !this.wide && !this.opts.reduced) {
+        // Follow the advancing columns into the town. Never cut back to the
+        // island between the approach, engagement and changing of the flag.
+        film.close=true;
+        const {border,event,ids}=film.shot;
+        this.focus(border ? ids : [event.tid], {front:true,maxZ:this.W<540 ? 2.24 : 2.65});
+      }
       const cam = this.cam, z0 = cam.z, x0 = cam.cx, y0 = cam.cy;
-      this._stepCam(Math.min(100, rnow - (this.lastFrame || rnow)));
+      this._stepCam(now);
       this._camMoving = Math.abs(cam.z - z0) > 1e-4 || Math.abs(cam.cx - x0) > 0.05 || Math.abs(cam.cy - y0) > 0.05;
       this._camTSeen = this.camT;
       // sprites (towns, soldiers) change size every frame of a zoom: cache them in coarse steps until it settles; and
@@ -651,6 +681,7 @@
       this.lastFrame = rnow;
       this.t = now; this.rt = rnow;
       const px = this.px;
+      if (this.opts.locator) Field.locator(this, this.opts.locator);
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       this._sx = 0; this._sy = 0;
       if (this.shake.amp) {
@@ -688,6 +719,10 @@
         ctx.strokeStyle = '#062338'; ctx.lineWidth = 5 * px; ctx.stroke(path);
         ctx.strokeStyle = '#60f0df'; ctx.lineWidth = 2.5 * px; ctx.stroke(path);
         ctx.fillStyle = 'rgba(96,240,223,0.14)'; ctx.fill(path);
+      }
+      if (this.broadcast && !film && !this.arrows.length && !this.spot && this.roadTarget != null) {
+        Field.roads(ctx,this,this.roadTarget,now);
+        this.wt(ctx);
       }
       // hover / selection
       if (this.selected >= 0) {
@@ -751,6 +786,7 @@
       for (const a of P) for (const b of P) {
         if (a.id >= b.id || !(alive ? alive[a.id] : a.alive) || !(alive ? alive[b.id] : b.alive) || !allied[a.id][b.id]) continue;
         // watching, an alliance is drawn only while the story is about both of its members
+        if (this.engagement || this.arrows.length) continue;
         const af = this.detail ? null : this.allyFocus;
         if (af && !(af.has(a.id) && af.has(b.id))) continue;
         this.wt(ctx); th.drawAlliance(ctx, this, a, b);
@@ -770,7 +806,7 @@
         if (x < -m || y < -m || x > this.W + m || y > this.H + m) continue;
         const pulse = this.pulses.get(i);
         sites.push({
-          i, t, x, y, own, n: Math.round(this.shown[i]), R: this.R,
+          i, t, x, y, own, n: this.engagement?.shot.event.tid === i ? 0 : Math.round(this.shown[i]), R: this.R,
           // a replay shows the capitals as they were in that round; live play uses the current ones
           isCap: this.view.caps ? own >= 0 && this.view.caps[own] === i : t.capitalOf >= 0 && own === t.capitalOf,
           rich: t.rich, fort: (this.view.fort || [])[i] || 0,
@@ -786,9 +822,9 @@
         this.st(ctx); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round'; th.drawSite(ctx, this, site);
       }
       stamp.post = 1;
-      if (this.opts.labels !== false) for (const site of sites) { this.st(ctx); th.drawLabel(ctx, this, site); }
+      if (!this.engagement && this.opts.labels !== false) for (const site of sites) { this.st(ctx); th.drawLabel(ctx, this, site); }
       // Keep the rulers connected to the action even when the camera turns the island.
-      if (this.broadcast) {
+      if (this.broadcast && !this.engagement) {
         this.st(ctx); ctx.save();
         const small = this.W < 500;
         ctx.font = `800 ${small ? 10 : 12}px Inter, system-ui`;
@@ -802,10 +838,12 @@
           ctx.beginPath(); ctx.roundRect(x - w / 2, y - h / 2, w, h, 5); ctx.fill(); ctx.stroke();
           ctx.fillStyle = '#fff'; ctx.fillText(label, x, y);
         };
-        for (const { i, own, isCap, x, y, bottom } of sites) {
-          if (!isCap || this.marks.has(i) || this.arrows.length) continue;
+        for (const { i, t, own, isCap, x, y, n, bottom } of sites) {
+          if (own < 0 || this.marks.has(i) || this.arrows.length || (!isCap && (small || this.cam.z < 1.25))) continue;
           const ruler = P[own];
-          pill(x, y + bottom + 14, ruler.name.length > 12 ? ruler.name.slice(0, 11) + '…' : ruler.name, ruler.color);
+          const siege = isCap && Engine.gateAt(this.s, i, this.view.gates || this.view.own)?.wall === 0;
+          const name = ruler.name.length > 12 ? ruler.name.slice(0, 11) + '…' : ruler.name;
+          pill(x, y + bottom + 14, `${isCap?name:t.name}  ${n}${siege?' · Siege':''}`, siege ? '#ffb867' : ruler.color);
         }
         if (this.arrows.length <= 6) for (const a of this.arrows) {
           if (now - a.t0 < a.dur * .8) continue;
@@ -814,11 +852,28 @@
         }
         ctx.restore();
       }
-      if (beacon) {
+      if (this.engagement) {
+        this.st(ctx); ctx.save();
+        ctx.fillStyle='rgba(5,15,32,.45)';ctx.fillRect(0,0,this.W,this.H);
+        this.wt(ctx);
+        for (const t of this.engagement.shot.ids) {
+          ctx.fillStyle='rgba(255,241,182,.16)';ctx.fill(this.paths[t]);
+          ctx.strokeStyle='rgba(255,247,220,.65)';ctx.lineWidth=1.5*px;ctx.stroke(this.paths[t]);
+        }
+        const town = this.engagement.shot.event.tid;
+        if (town!=null) {
+          ctx.strokeStyle=town===beacon?.tid?'#55ffe7':'#ffdb70';ctx.lineWidth=3*px;ctx.stroke(this.paths[town]);
+        }
+        ctx.restore();
+        Field.draw(ctx,this,this.engagement.shot,now-this.engagement.start);
+      }
+      if (beacon && !this.engagement) {
         // A fixed-size broadcast marker stays upright when the island turns on phones.
         const [x, y] = this.centerOf(beacon.tid);
         this.st(ctx); ctx.save();
-        ctx.translate(x, Math.max(14, y - this.R * 1.5 - 7 + (this.opts.reduced ? 0 : 2 * Math.sin(now / 300))));
+        const beaconY=Math.max(14, y - this.R * 1.5 - 7 + (this.opts.reduced ? 0 : 2 * Math.sin(now / 300)));
+        if (this.broadcast) Field.beacon(ctx,this,x,beaconY,now);
+        ctx.translate(x, beaconY);
         const diamond = new Path2D('M0 -12 L10 0 L0 12 L-10 0 Z');
         ctx.strokeStyle = '#062338'; ctx.lineWidth = 4; ctx.stroke(diamond); ctx.fillStyle = '#60f0df'; ctx.fill(diamond);
         ctx.scale(0.57, 0.57); ctx.fillStyle = '#062338'; ctx.fill(diamond);

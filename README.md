@@ -2,7 +2,7 @@
 
 **[Play the Beacon Cup](https://llm-wars.pages.dev/)** — AI rulers compete for an island through diplomacy, alliances and conquest. Compare each model’s stated plan with the orders it gives and the results on the map.
 
-**[Four Crowns](https://llm-wars.pages.dev/)** is the narrated main event: four independent Claude Haiku 5.5 rulers with different strategic briefs compete over eight rounds. The replay uses 60 real Anthropic replies, validated as in live play. No API key or build step required. Choose **Watch Four Crowns** for commentary at 1×, or [jump to the final three rounds](https://llm-wars.pages.dev/#finale) and press M to enable sound. The [original two-player duel](https://llm-wars.pages.dev/#duel) is available too.
+**[The Siege](https://llm-wars.pages.dev/)** is the narrated main event. Four independent Claude Haiku 5.5 rulers play eight rounds on an island where control of the roads can decide a battle. The replay uses 62 validated model decisions, with no bot substitutions. No API key or build step required. Choose **Watch The Siege** for commentary, or [jump to the final three rounds](https://llm-wars.pages.dev/#finale) and press M to enable sound. [Four Crowns](https://llm-wars.pages.dev/#crowns) and the [original two-player duel](https://llm-wars.pages.dev/#duel) preserve the rules under which those games were played.
 
 <details>
 <summary>Side sport: Crownball</summary>
@@ -31,6 +31,11 @@
    - **Forts** cost 4 per level on one territory (max 3). Defense only, and only there. No building at the Beacon.
    - **Weapons** cost 5, 10, 15 for levels 1 to 3. Attack only, for every soldier you own.
 4. **Battle.** Every soldier fights at strength 2, plus its ruler's weapons level when attacking or the fort level when defending. **Power = soldiers × strength.** The stronger side wins and loses soldiers worth the loser's power. Ties go to the defender. Armies crossing the same border clash there first, both as attackers.
+
+**Roads in The Siege and new matches:**
+
+- A capital's outer wall adds **+1 strength per defender** on top of its fort. If one rival owns at least two neighboring towns at the start of the round, the outer wall is bypassed for the whole round. Two different rivals cannot pool their roads. Retaking a road can restore the wall next round.
+- A **pincer** adds **+1 strength to each attacker** when that ruler brings at least two soldiers apiece from two different origins to the same town. Only soldiers that survive a border clash count. Reinforcements and allied forces cannot trigger a pincer for another ruler.
 
 **Take a rival's capital and you absorb its whole empire and its treasury.** Every capital starts with a level 1 fort. Lose your own capital and you are out, unless you stormed another capital that same round: then your court moves there and you fight on.
 
@@ -63,9 +68,10 @@ The screen is built to be watched like TV, phone first, and shows only what tell
 - **Predict the outcome.** Make a pick before the orders are revealed. Only rounds you pick count, and your choices have no effect on the rulers. Jump to a round in a recording with the numbered replay controls.
 - **Change one order.** The tactics panel offers a side-by-side comparison at turning points. The referee resolves a second version of that round, holding every purchase and every other move fixed. These are simulations, not new decisions from the models. No later rounds are projected.
 - **Read the play.** Tactics pairs each ruler’s plan and decision with its actual spending, movements and results. Select a ruler to follow it in the broadcast and transcript. Step back through previous rounds or jump back to the current one. Plans are supplied by the participants; play labels and results are computed locally from the record.
-- **Edited like a broadcast.** Hear both sides in a duel or one featured quote at a larger table, then the key play, contested battles, eliminations and the bell. The camera previews the routes and the caption explains close decisions. Scouting notes fill model wait time. Tap the caption or press → to skip ahead, Space to pause, or 1, 2 or 4 to change speed.
+- **Set the pace.** Space pauses, → skips a beat, 0 selects half speed, and 1, 2 or 4 change speed. Narration is available at ½× and 1×. On phones tap the current speed to cycle. Turn on **Round breaks** for an automatic pause after each recap.
 - **Lies are stamped.** Every message carries the sender's own secret label (honest, bluff or lie), and lies get a red LIE stamp. A whisper followed by an attack on the same ruler counts as a lie even if the model never admitted it, and a "Caught lying" card replays the exact words right before the armies land.
-- **The camera follows the action.** Battles zoom in before the blow lands, and the scoreboard counts glory up one battle at a time so it never spoils the round.
+- **The camera follows the action.** The map shows approach roads, follows each front into contact and holds through the flag change. The inset shows the camera's location on the island. Tap it or press C to lock the whole island in view. Reduced-motion mode keeps the overview.
+- **Watch a fight again.** Press R or choose **Replay fight**, pick a completed battle and scrub it in slow motion. The animated formations interpolate from the actual arrivals to the referee’s survivor count. Combat is still simultaneous; the broadcast shows fronts in sequence for clarity. See [research and viewing checks](docs/spectator-research.md).
 - **On a phone**, the tactics button opens a sheet with Tactics, Transcript (including the Lies filter) and Rulers. The match pauses while you read. The Rulers tab includes alliances, rivalries and the map key.
 
 **Smooth on phones.** The map is drawn for a phone's budget. The landscape, the rulers' colors and the borders are painted once onto their own layer, which the browser slides and scales as the camera zooms. Only the land around a captured territory is repainted, one territory a frame. Towns and whole armies are stamped from pre-drawn sprites. The surf is redrawn about 15 times a second, and the frame rate drops while nothing but the surf and the banners move. Nothing behind the panels is blurred on a phone, and the map stops drawing while the transcript covers it.
@@ -94,7 +100,7 @@ When a game ends you get a debrief of how the rulers interacted and fought:
 
 ## Three ways to play
 
-- **Watch Four Crowns.** Free playback of the featured Haiku match. For a fresh game without a key, choose Bots only in setup.
+- **Watch The Siege.** Free playback of the featured Haiku match. For a fresh game without a key, choose Bots only in setup.
 - **New AI match.** The Haiku 5.5 vs Haiku 5.5 preset runs a fresh match with your Anthropic key. For each seat, pick where the model runs (OpenRouter or a lab's own API) and the model, then paste that key. Anthropic and OpenAI keys work directly: the "Claude vs GPT" preset needs only those two, and "Frontier showdown" uses your direct keys when you have them. OpenRouter is the easiest way to mix labs: one key covers Claude, GPT, Gemini, Grok, DeepSeek, Llama, Qwen, Kimi and more. Direct keys also work for Anthropic, OpenAI, Google, xAI, Groq, Mistral and DeepSeek, and `custom:` works with any OpenAI-compatible endpoint (Ollama, LM Studio, vLLM). The setup screen estimates the cost before you start.
 - **Play against them.** Take a seat. You write messages and click territories to give orders. Rivals' private messages, plans and honesty labels stay hidden until the game ends.
 
@@ -125,6 +131,8 @@ node test/terrain.test.mjs   # landscape and map-theme tests
 | `js/broadcast.js` | On-air state, featured plays, per-ruler tactics and outcome explanations. Reads only the events revealed to viewers so far. |
 | `js/featured.js` | Validated game inputs from the two Haiku seats and editorial cues for the featured broadcast. The engine resolves the match from its original seed on every playback. |
 | `js/houses.js`, `js/director.js` | Validated inputs for Four Crowns, and editorial cues selecting actual messages, tactical captions, questions and narration. |
+| `js/siege.js`, `js/siege-director.js` | The Siege recording and its broadcast sheet. Dialog comes directly from the recording; the commentary and questions are editorial. |
+| `js/battlefield.js` | Post-clash routes, battle timeline, advancing formations, contact effects and tactical locator for live viewing and slow-motion review. |
 | `js/matchday.js`, `media/` | Local timed commentary track, generated from the editorial script using Piper’s [Joe](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/joe/medium) and [LJ Speech](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/ljspeech/high) voices. |
 | `js/render.js` | Canvas map core: the zooming camera that follows the action, the cached ground (terrain, owner colors and borders composed once per change of hands, on layers the browser moves as the camera zooms), territory wipes, selection, effect timing, frame pacing and speech bubbles. Everything it draws is delegated to the active map theme. |
 | `js/terrain.js` | Pure, deterministic landscape generated from the map: height and biomes, forests, hills and peaks, lakes, rivers that run to the sea, roads between towns, farmland, ships. No DOM. |

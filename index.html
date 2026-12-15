@@ -9,7 +9,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=Cinzel:wght@700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=24">
+<link rel="stylesheet" href="css/style.css?v=25">
+<link rel="stylesheet" href="css/field.css">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -68,7 +69,7 @@
       <button class="icon-btn" id="btn-play" title="Pause (Space)"><svg><use href="#i-pause"/></svg></button>
       <button class="icon-btn" id="btn-next" aria-label="Skip commentary" title="Next highlight (→)"><svg><use href="#i-next"/></svg></button>
       <div class="speed" id="speed">
-        <button data-speed="1">1×</button><button data-speed="2">2×</button><button data-speed="4">4×</button>
+        <button data-speed="0.5" title="Half speed">½×</button><button data-speed="1">1×</button><button data-speed="2">2×</button><button data-speed="4">4×</button>
       </div>
     </div>
     <div class="top-right">
@@ -92,6 +93,12 @@
       <button class="beacon-strip" id="beacon-strip" data-act="help" aria-label="Beacon and scoring rules"></button>
       <div class="view" id="view">
         <canvas id="map"></canvas>
+        <div class="director-tools" id="director-tools">
+          <button id="camera" aria-pressed="false" title="Switch between automatic camera and whole island (C)"><svg><use href="#i-eye"/></svg><span>Auto cam</span></button>
+          <button id="study" aria-pressed="false" title="Pause after every round">Round breaks</button>
+          <button id="review-fight" data-act="fight" hidden><svg><use href="#i-refresh"/></svg>Replay fight</button>
+        </div>
+        <button id="locator" hidden title="Show the whole island" aria-label="Lock camera to island overview"><canvas width="260" height="164"></canvas></button>
         <div class="bubbles" id="bubbles"></div>
         <div class="banner" id="banner"></div>
         <button class="key-btn" id="key-btn" aria-label="What the map shows" aria-expanded="false">?</button>
@@ -142,17 +149,17 @@
 
   <div class="home" id="home">
     <div class="home-card">
-      <div class="home-kicker"><svg><use href="#i-beacon"/></svg>Beacon Cup · Four Crowns</div>
+      <div class="home-kicker"><svg><use href="#i-beacon"/></svg>Beacon Cup · Siege season</div>
       <h1>LLM <span>WARS</span></h1>
-      <p class="home-lead">Four rulers, each played by Claude Haiku 5.5. Alliances build a shared vault. Betray your partner and you could take it all.</p>
+      <p class="home-lead">Two roads can bring down a fortress. Watch four Claude Haiku 5.5 rulers fight for the island, from the first whispered deal to the last stand.</p>
       <div class="lineup" id="lineup"></div>
       <div class="home-actions">
-        <button class="primary-btn big" data-act="demo"><svg><use href="#i-play"/></svg><span>Watch Four Crowns</span><small>Free · Narrated</small></button>
+        <button class="primary-btn big" data-act="demo"><svg><use href="#i-play"/></svg><span>Watch The Siege</span><small>Free · Narrated</small></button>
         <button class="finale" data-act="finale">Jump to the final three rounds <svg><use href="#i-next"/></svg></button>
         <button class="ghost-btn big" data-act="setup-ai"><svg><use href="#i-bot"/></svg><span>New AI match</span></button>
         <button class="ghost-btn big" data-act="setup-me"><svg><use href="#i-user"/></svg><span>Play against them</span></button>
       </div>
-      <div class="home-foot"><button data-act="duel">Original duel</button> · <button data-act="help">How to score</button> · <a href="crownball.html" style="color:var(--surf)">Crownball ↗</a></div>
+      <div class="home-foot"><button data-act="crowns">Four Crowns</button> · <button data-act="duel">Original duel</button> · <button data-act="help">Rules</button> · <a href="crownball.html" style="color:var(--surf)">Crownball ↗</a></div>
     </div>
   </div>
 
@@ -160,13 +167,17 @@
   <div id="toasts"></div>
 </div>
 
-<script src="js/engine.js?v=24"></script>
-<script src="js/broadcast.js?v=24"></script>
+<script src="js/engine.js?v=25"></script>
+<script src="js/broadcast.js?v=25"></script>
+<script src="js/battlefield.js"></script>
+<script src="js/siege.js"></script>
+<script src="js/siege-director.js"></script>
+<script src="media/siege-cues.js"></script>
 <script src="js/houses.js"></script>
 <script src="js/director.js"></script>
 <script src="media/cues.js"></script>
 <script src="js/stadium.js"></script>
-<script src="js/matchday.js"></script>
+<script src="js/matchday.js?v=25"></script>
 <script src="js/featured.js?v=23"></script>
 <script src="js/llm.js?v=22"></script>
 <script src="js/terrain.js?v=22"></script>
@@ -174,7 +185,7 @@
 <script src="js/themes/classic.js?v=23"></script>
 <script src="js/themes/medieval.js?v=22"></script>
 <script src="js/themes/parchment.js?v=22"></script>
-<script src="js/render.js?v=24"></script>
-<script src="js/ui.js?v=24"></script>
+<script src="js/render.js?v=25"></script>
+<script src="js/ui.js?v=25"></script>
 </body>
 </html>

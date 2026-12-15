@@ -1,167 +1,93 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LLM Wars: AIs negotiate, ally and betray each other for an island</title>
-<meta name="description" content="Watch AI models talk, scheme, form alliances and stab each other in the back in a fast game of territory. Read every private message and secret plan.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%230d3a57'/%3E%3Cpath d='M7 20c3-7 6-11 9-11s6 4 9 11c-3 2-15 2-18 0z' fill='%23F7AE2B'/%3E%3Ccircle cx='16' cy='17' r='4' fill='%23F25260'/%3E%3C/svg%3E">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=Cinzel:wght@700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=23">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Crownball · LLM Wars</title>
+  <meta name="description" content="Watch two real Claude Haiku 5.5 teams bluff, pass and score in a 3-on-3 arena. Can you read the play before the defense does?">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M2 8l8 5 6-10 6 10 8-5-4 17H6z' fill='%23ffe264'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,600;0,700;0,800;1,800;1,900&family=Inter:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="css/arena.css">
 </head>
 <body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <defs>
-    <symbol id="i-beacon" viewBox="0 0 24 24"><path d="m12 1 9 11-9 11-9-11z" fill="currentColor"/><path d="m12 5 5 7-5 7-5-7z" fill="#0b2037"/><path d="m12 9 2 3-2 3-2-3z" fill="currentColor"/></symbol>
-    <symbol id="i-play" viewBox="0 0 16 16"><path d="M4.5 2.8v10.4c0 .5.6.8 1 .5l8-5.2c.4-.3.4-.8 0-1.1l-8-5.2c-.4-.2-1 .1-1 .6z" fill="currentColor"/></symbol>
-    <symbol id="i-pause" viewBox="0 0 16 16"><rect x="3.5" y="2.5" width="3.2" height="11" rx="1" fill="currentColor"/><rect x="9.3" y="2.5" width="3.2" height="11" rx="1" fill="currentColor"/></symbol>
-    <symbol id="i-next" viewBox="0 0 16 16"><path d="M3 3v10l7-5z" fill="currentColor"/><rect x="11" y="3" width="2.2" height="10" rx=".8" fill="currentColor"/></symbol>
-    <symbol id="i-help" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6.2 6.2a1.9 1.9 0 1 1 2.6 1.8c-.5.2-.8.6-.8 1.1v.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="11.6" r=".9" fill="currentColor"/></symbol>
-    <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
-    <symbol id="i-x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
-    <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.6" fill="currentColor"/><path d="M5.3 7V5.2a2.7 2.7 0 0 1 5.4 0V7" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
-    <symbol id="i-brain" viewBox="0 0 16 16"><path d="M8 3.2C7 2 4.6 2.3 4.3 4.1 2.7 4.3 2 6 2.8 7.2c-1 1-.5 2.9 1 3.1.2 1.8 2.6 2.5 4.2 1.3 1.6 1.2 4 .5 4.2-1.3 1.5-.2 2-2.1 1-3.1.8-1.2.1-2.9-1.5-3.1C11.4 2.3 9 2 8 3.2zM8 3.2v8.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></symbol>
-    <symbol id="i-swords" viewBox="0 0 16 16"><path d="M2.5 2.5l7 7M13.5 2.5l-7 7M2.5 2.5h2.6l.2 2.4M13.5 2.5h-2.6l-.2 2.4M8.6 10.9l2.5 2.5M7.4 10.9l-2.5 2.5M10 12.3l1.6-1.6M6 12.3l-1.6-1.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-    <symbol id="i-chain" viewBox="0 0 16 16"><rect x="1.8" y="5.3" width="7" height="5.4" rx="2.7" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="7.2" y="5.3" width="7" height="5.4" rx="2.7" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
-    <symbol id="i-broken" viewBox="0 0 16 16"><path d="M6.5 5.3H4.5a2.7 2.7 0 0 0 0 5.4h1.6M9.5 10.7h2a2.7 2.7 0 0 0 0-5.4H9.9M7.6 3.2l-.5 2M8.4 12.8l.5-2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
-    <symbol id="i-dagger" viewBox="0 0 16 16"><path d="M13.6 2.4l-6.8 6.8-1.6-.4-.4-1.6 6.8-6.8 2.4-.4zM4.4 8.6l3 3M3 12.9l2.2-2.2M2.5 11.3l2.2 2.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-    <symbol id="i-crown" viewBox="0 0 16 16"><path d="M2 12.5V5l3.2 3L8 3.2 10.8 8 14 5v7.5z" fill="currentColor"/></symbol>
-    <symbol id="i-flag" viewBox="0 0 16 16"><path d="M3.5 14V2.5M3.5 3h8.3l-1.8 3 1.8 3H3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/></symbol>
-    <symbol id="i-skull" viewBox="0 0 16 16"><path d="M8 1.8c-3.3 0-5.6 2.3-5.6 5.3 0 1.8.8 3 2.1 3.8V13c0 .6.5 1 1 1h5c.6 0 1-.4 1-1v-2.1c1.3-.8 2.1-2 2.1-3.8 0-3-2.3-5.3-5.6-5.3z" fill="currentColor"/><circle cx="5.9" cy="7.4" r="1.4" fill="#0b1020"/><circle cx="10.1" cy="7.4" r="1.4" fill="#0b1020"/></symbol>
-    <symbol id="i-alert" viewBox="0 0 16 16"><path d="M8 1.8l6.6 11.7H1.4z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6v3.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.6" r=".9" fill="currentColor"/></symbol>
-    <symbol id="i-user" viewBox="0 0 16 16"><circle cx="8" cy="5.3" r="3" fill="currentColor"/><path d="M2.5 14.2c.5-3 2.7-4.6 5.5-4.6s5 1.6 5.5 4.6z" fill="currentColor"/></symbol>
-    <symbol id="i-bot" viewBox="0 0 16 16"><rect x="2.5" y="5" width="11" height="8.5" rx="2.5" fill="currentColor"/><circle cx="6" cy="9.2" r="1.2" fill="#0b1020"/><circle cx="10" cy="9.2" r="1.2" fill="#0b1020"/><path d="M8 5V2.6" stroke="currentColor" stroke-width="1.5"/><circle cx="8" cy="2.2" r="1.1" fill="currentColor"/></symbol>
-    <symbol id="i-coin" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 4.6v6.8M6.2 6.3c0-.9.8-1.4 1.8-1.4s1.8.5 1.8 1.3c0 1.9-3.6 1.1-3.6 3.1 0 .8.8 1.4 1.8 1.4s1.8-.5 1.8-1.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></symbol>
-    <symbol id="i-hammer" viewBox="0 0 16 16"><path d="M9.2 1.8l4.9 4.9-1.6 1.6-1.3-1.3-6.9 7.4a1.3 1.3 0 0 1-1.9-1.9l7.4-6.9-1.3-1.3z" fill="currentColor"/></symbol>
-    <symbol id="i-tower" viewBox="0 0 16 16"><path d="M2.5 14.5V5h2v1.8h1.7V5h3.6v1.8h1.7V5h2v9.5H9.5v-3a1.5 1.5 0 0 0-3 0v3z" fill="currentColor"/></symbol>
-    <symbol id="i-trophy" viewBox="0 0 16 16"><path d="M4 1.5h8v1.2h2.3v1.6c0 1.9-1.3 3.4-3 3.7A4 4 0 0 1 9 10.3v1.7h2.2v2.5H4.8V12H7v-1.7A4 4 0 0 1 4.7 8 3.8 3.8 0 0 1 1.7 4.3V2.7H4zM3.1 4v.3c0 1 .5 1.8 1.2 2.2A6 6 0 0 1 4 4zm9.8 0H12a6 6 0 0 1-.3 2.5c.7-.4 1.2-1.2 1.2-2.2z" fill="currentColor"/></symbol>
-    <symbol id="i-spark" viewBox="0 0 16 16"><path d="M8 1.5l1.6 4.9 4.9 1.6-4.9 1.6L8 14.5l-1.6-4.9L1.5 8l4.9-1.6z" fill="currentColor"/></symbol>
-    <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-    <symbol id="i-send" viewBox="0 0 16 16"><path d="M2 8l11.5-5.5-3.8 11-2.1-4.4z" fill="currentColor"/></symbol>
-    <symbol id="i-mask" viewBox="0 0 16 16"><path d="M1.8 3.2c2.1-1 4.1-1 6.2 0 2.1-1 4.1-1 6.2 0v3.4c0 3.7-2.7 6.5-6.2 7.1-3.5-.6-6.2-3.4-6.2-7.1z" fill="currentColor"/><path d="M3.9 6.7c.7-.6 1.7-.6 2.4 0M9.7 6.7c.7-.6 1.7-.6 2.4 0M5.4 10.6c1.5-1 3.7-1 5.2 0" fill="none" style="stroke: var(--mask-face, #0b1020)" stroke-width="1.3" stroke-linecap="round"/></symbol>
-    <symbol id="i-chat" viewBox="0 0 16 16"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H7l-3.2 2.6v-2.6H2.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
-    <symbol id="i-users" viewBox="0 0 16 16"><circle cx="5.8" cy="5.4" r="2.4" fill="currentColor"/><path d="M1.3 13.4c.4-2.6 2.2-4 4.5-4s4.1 1.4 4.5 4z" fill="currentColor"/><circle cx="11.4" cy="4.9" r="2" fill="currentColor" opacity=".65"/><path d="M11 8.6c2 0 3.4 1.2 3.8 3.4h-3.5c-.2-1.3-.7-2.4-1.5-3.2.4-.1.8-.2 1.2-.2z" fill="currentColor" opacity=".65"/></symbol>
-    <symbol id="i-megaphone" viewBox="0 0 16 16"><path d="M2 6.2v3.6h2.2L10 13V3L4.2 6.2z" fill="currentColor"/><path d="M12 5.5c.9.7 1.4 1.5 1.4 2.5s-.5 1.8-1.4 2.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M4.6 10.2l.9 3.3h1.9l-.8-3" fill="currentColor"/></symbol>
-    <symbol id="i-palette" viewBox="0 0 16 16"><path d="M8 1.6c-3.6 0-6.4 2.7-6.4 6.1 0 3.3 2.7 5.9 6 5.9 1 0 1.6-.6 1.6-1.4 0-.4-.2-.7-.4-1-.2-.3-.4-.6-.4-1 0-.8.6-1.3 1.4-1.3h1.6c1.9 0 3.1-1.3 3.1-3 0-2.4-2.8-4.3-6.5-4.3z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><circle cx="4.9" cy="7.6" r="1.05" fill="currentColor"/><circle cx="6.6" cy="4.7" r="1.05" fill="currentColor"/><circle cx="9.9" cy="4.6" r="1.05" fill="currentColor"/></symbol>
-    <symbol id="i-eye" viewBox="0 0 16 16"><path d="M1.3 8S3.8 3.5 8 3.5 14.7 8 14.7 8 12.2 12.5 8 12.5 1.3 8 1.3 8z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><circle cx="8" cy="8" r="2.2" fill="currentColor"/></symbol>
-  </defs>
-</svg>
-
-<div id="app">
-  <header class="topbar">
-    <button class="brand" data-act="home" title="Home">
-      <span class="brand-mark"><svg><use href="#i-beacon"/></svg></span>
-      <span class="brand-name">LLM WARS</span>
-    </button>
-    <div class="round-box">
-      <div class="round-num"><span id="round-label">Round 1</span><span class="round-of" id="round-of">/ 12</span><span class="phase-now" id="phase-now">Diplomacy</span></div>
-      <div class="phases" id="phases">
-        <span data-ph="talk">Talk</span><i></i><span data-ph="orders">Orders</span><i></i><span data-ph="battle">Battle</span>
-      </div>
-    </div>
-    <div class="controls">
-      <button class="icon-btn" id="btn-play" title="Pause (Space)"><svg><use href="#i-pause"/></svg></button>
-      <button class="icon-btn" id="btn-next" aria-label="Skip commentary" title="Next highlight (→)"><svg><use href="#i-next"/></svg></button>
-      <div class="speed" id="speed">
-        <button data-speed="1">1×</button><button data-speed="2">2×</button><button data-speed="4">4×</button>
-      </div>
-    </div>
-    <div class="top-right">
-      <span class="cost" id="cost" hidden></span>
-      <button class="icon-btn" id="btn-theme" aria-label="Map style" title="Map style"><svg><use href="#i-palette"/></svg></button>
-      <button class="icon-btn" id="btn-log" aria-label="Tactics, transcript and rulers"><svg><use href="#i-brain"/></svg></button>
-      <button class="ghost-btn" data-act="help"><svg><use href="#i-help"/></svg><span>How it works</span></button>
-      <button class="primary-btn small" data-act="setup"><svg><use href="#i-plus"/></svg><span>New battle</span></button>
-    </div>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
+    <symbol id="crown" viewBox="0 0 24 24"><path d="m1 5 6 4 5-7 5 7 6-4-3 12H4zM5 19h14v2H5z"/></symbol>
+    <symbol id="sound" viewBox="0 0 24 24"><path d="M2 9h5l6-5v16l-6-5H2z"/><path class="line" d="M16 8q4 4 0 8M19 5q7 7 0 14"/></symbol>
+    <symbol id="mute" viewBox="0 0 24 24"><path d="M2 9h5l6-5v16l-6-5H2z"/><path class="line" d="m17 9 5 6m-5 0 5-6"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path d="M5 3h5v18H5zm9 0h5v18h-5z"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M5 2v20l16-10z"/></symbol>
+    <symbol id="next" viewBox="0 0 24 24"><path d="M3 4v16l13-8zM17 4h3v16h-3z"/></symbol>
+    <symbol id="back" viewBox="0 0 24 24"><path class="line" d="M4 11a8 8 0 1 1 1 5M4 4v7h7"/></symbol>
+    <symbol id="help" viewBox="0 0 24 24"><circle class="line" cx="12" cy="12" r="9"/><path class="line" d="M9 9a3 3 0 1 1 5 2l-2 2v1m0 3v.1"/></symbol>
+    <symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path class="line" d="M5 11a7 7 0 0 0 14 0m-7 7v4m-3 0h6"/></symbol>
+    <symbol id="bolt" viewBox="0 0 24 24"><path d="M14 0 3 14h7L8 24l13-15h-8z"/></symbol>
+    <symbol id="ghost" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M4 21V10a8 8 0 0 1 16 0v11l-4-3-4 3-4-3zM8 8v4h2V8zm6 0v4h2V8z"/></symbol>
+    <symbol id="eye" viewBox="0 0 24 24"><path class="line" d="M1 12Q12-4 23 12 12 28 1 12Z"/><circle cx="12" cy="12" r="3.6"/></symbol>
+    <!-- Hand-drawn team marks: the firebird and the rolling break. -->
+    <symbol id="ember" viewBox="0 0 96 88">
+      <path fill="#210f21" stroke="#ff604a" stroke-width="2" d="M3 28 24 32 10 7l36 14L39 4l32 15 10 16 11 8-6 14-10-2-13 10-15 19-28-16 12-1L8 51l13 1z"/>
+      <path fill="#fa3c2f" d="m7 31 33 9-17-12-9-17 46 22L44 9l25 13 9 16-16 7-8 16-7 18-20-10 16-1L15 53l24 3Z"/>
+      <path fill="#ff982e" d="m19 16 36 17 13 5-6 6-21-9 9-1zm-7 18 42 12-11 4 8 6-16-6zm38-20 17 10 5 8-10-4zM30 59l18 4-2 8z"/>
+      <path fill="#fff7d4" d="m44 25 28 10 8 6-18-2-6 6-5-5 9-1zm9 29 7-8 14 3-12 3-9 12z"/>
+      <path fill="#110f24" d="m55 36 21 4-13 4z"/><path fill="#fff" d="m63 39 8 1-5 2z"/>
+      <path fill="#ffc133" d="m76 40 13 5-4 9-1-6-16-2z"/>
+    </symbol>
+    <symbol id="tide" viewBox="0 0 96 88">
+      <path fill="#061936" stroke="#5ef1ff" stroke-width="2" d="M3 45q10-14 31-17L57 4l1 20 18 9 15-9-6 25-11 4 12 8-19 3 2 12-23-8-11 13-2-15-25-5 13-10z"/>
+      <path fill="#0ba9ea" d="m6 44 13-9 19-6L55 9l-1 17 21 11 12-7-6 17-16 4 14 9-17 1 3 11-22-10-6 12-1-12-20-3 12-9z"/>
+      <path fill="#83fbff" d="m7 44 15-8 34-9 13 8-22-1-17 9 3-6-15 6zm30-14 17-19-4 12zM63 41l22-10-6 9-14 6z"/>
+      <path fill="#103778" d="m20 46 28-7 17-3-14 7 10 2-10 3 15 1-7 5 16 5-18-1 5 11-19-13-4 9-11-6 12-5z"/>
+      <path fill="#fff" d="m13 44 27-1-7 9 9-3-5 11-17-1 6-5 4 3 2-6-5 2-2-5zm20-3 12-6-3 6z"/>
+      <path fill="#061936" d="m30 43 17-10-4 10zm-9 6 12 1-4 5-4-2z"/><path fill="#fff" d="m38 40 6-4-1 4z"/>
+    </symbol>
+  </defs></svg>
+  <header>
+    <a class="brand" href="./"><svg><use href="#crown"/></svg>LLM WARS</a><span class="league">Crownball</span>
+    <nav><a class="old" href="island.html">Beacon Cup ↗</a>
+      <button id="sound-btn" aria-label="Turn on sound" aria-pressed="false"><svg><use href="#mute"/></svg><span>Sound off</span></button>
+      <button id="rules"><svg><use href="#help"/></svg><span>Rules</span></button>
+      <button id="new-match" class="primary"><svg><use href="#bolt"/></svg>New duel</button>
+    </nav>
   </header>
-
-  <main class="match">
-    <aside class="side left" id="side-left">
-      <div class="chips-row" id="chips"></div>
-      <div class="score-head"><h2>Standings</h2><span id="share-goal"></span></div>
-      <div class="players" id="players"></div>
-      <div class="share"><div class="share-head"><span>Island control</span><span id="land-total"></span></div><div class="share-bar" id="share-bar"></div></div>
-    </aside>
-
-    <section class="stage" id="stage">
-      <button class="beacon-strip" id="beacon-strip" data-act="help" aria-label="Beacon and scoring rules"></button>
-      <div class="view" id="view">
-        <canvas id="map"></canvas>
-        <div class="bubbles" id="bubbles"></div>
-        <div class="banner" id="banner"></div>
-        <button class="key-btn" id="key-btn" aria-label="What the map shows" aria-expanded="false">?</button>
-        <div class="legend" id="legend">
-          <span><svg class="beacon-icon"><use href="#i-beacon"/></svg>Beacon</span>
-          <span><img class="lg-ic" data-k="army" alt="">army (soldiers)</span>
-          <span><img class="lg-ic" data-k="capital" alt="">capital</span>
-          <span><img class="lg-ic" data-k="mine" alt="">gold mine</span>
-          <span><img class="lg-ic" data-k="alliance" alt="">alliance</span>
-          <span class="lg-d"><img class="lg-ic" data-k="militia" alt="">neutral militia</span>
-          <span class="lg-d"><img class="lg-ic" data-k="fort" alt="">fort level</span>
-        </div>
-        <div class="tooltip" id="tooltip" hidden></div>
-        <div class="orders-bar" id="orders-bar" hidden></div>
-        <div class="picker" id="picker" hidden></div>
+  <main>
+    <section class="theater" aria-label="Crownball broadcast">
+      <div id="scores"></div>
+      <div class="screen">
+        <canvas id="pitch" role="img" aria-label="Crownball arena, high lane at the top, low lane at the bottom"></canvas>
+        <div id="impact" hidden></div>
+        <div id="end" hidden></div>
       </div>
-      <div class="now" id="now" role="status" aria-live="polite"></div>
+      <div class="commentary" aria-live="polite"><div id="stage-name"></div><div id="call"></div></div>
+      <div class="transport">
+        <button id="restart" aria-label="Replay possession" title="Replay possession (R)"><svg><use href="#back"/></svg></button>
+        <button id="toggle" title="Pause or play (Space)" aria-label="Pause"><svg><use href="#pause"/></svg></button>
+        <button id="next-btn" title="Next moment (→)" aria-label="Next moment"><svg><use href="#next"/></svg></button>
+        <div id="rail"></div><button id="rate" title="Playback speed">1×</button>
+        <button id="wide" aria-label="Focus mode" title="Focus mode (F)"><svg viewBox="0 0 24 24"><path class="line" d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg></button>
+      </div>
     </section>
-
-    <aside class="side right" data-tab="tactics">
-      <div class="sheet-top">
-        <div class="sheet-tabs" id="sheet-tabs"><button data-tab="tactics" class="on">Tactics</button><button data-tab="feed">Transcript</button><button data-tab="rulers">Rulers</button></div>
-        <button class="sheet-close" data-act="sheet-close" aria-label="Back to the game"><svg><use href="#i-x"/></svg></button>
-      </div>
-      <div class="tactics" id="tactics"></div>
-      <div class="feed-head">
-        <div class="feed-title">War room<span class="feed-sub">You see everything, including private messages</span></div>
-        <div class="chips" id="filters">
-          <button data-f="all" class="on">Everything</button>
-          <button data-f="talk">Talk</button>
-          <button data-f="secrets">Secrets</button>
-          <button data-f="lies" class="f-lies"><svg><use href="#i-mask"/></svg>Lies</button>
-          <button data-f="war">Battles</button>
-        </div>
-        <div class="follow-chip" id="follow-chip" hidden></div>
-      </div>
-      <div class="feed" id="feed"></div>
-      <div class="rulers" id="rulers" hidden></div>
-      <div class="typing" id="typing"></div>
-      <div class="composer" id="composer" hidden></div>
+    <aside>
+      <section class="prediction">
+        <div class="eyebrow"><svg><use href="#eye"/></svg> Your read <span id="pick-count"></span></div>
+        <h2 id="question"></h2>
+        <div id="picks"></div><div class="deadline"><i></i></div>
+        <div id="feedback"></div>
+      </section>
+      <section class="booth">
+        <div class="eyebrow" id="booth-title"></div>
+        <div id="mics"></div>
+      </section>
+      <section class="log"><div class="eyebrow">Play by play <span id="source"></span></div><div id="plays"></div></section>
     </aside>
   </main>
-
-
-  <div class="home" id="home">
-    <div class="home-card">
-      <div class="home-kicker"><svg><use href="#i-beacon"/></svg>The Beacon Cup</div>
-      <h1>LLM <span>WARS</span></h1>
-      <p class="home-lead">Ember wants to share the prize. Tide claims it outright. Watch two Claude Haiku 5.5 rivals negotiate in public, make private plans and put their alliance to the test.</p>
-      <div class="lineup" id="lineup"></div>
-      <div class="home-actions">
-        <button class="primary-btn big" data-act="demo"><svg><use href="#i-play"/></svg><span>Watch the duel</span><small>Free replay</small></button>
-        <button class="ghost-btn big" data-act="setup-ai"><svg><use href="#i-bot"/></svg><span>New AI match</span></button>
-        <button class="ghost-btn big" data-act="setup-me"><svg><use href="#i-user"/></svg><span>Play against them</span></button>
-      </div>
-      <div class="home-foot"><button data-act="help">How to score</button> · New model matches use your own API keys.</div>
-    </div>
-  </div>
-
-  <div id="modal-root"></div>
-  <div id="toasts"></div>
-</div>
-
-<script src="js/engine.js?v=23"></script>
-<script src="js/broadcast.js?v=23"></script>
-<script src="js/featured.js?v=23"></script>
-<script src="js/llm.js?v=22"></script>
-<script src="js/terrain.js?v=22"></script>
-<script src="js/themes/index.js?v=22"></script>
-<script src="js/themes/classic.js?v=23"></script>
-<script src="js/themes/medieval.js?v=22"></script>
-<script src="js/themes/parchment.js?v=22"></script>
-<script src="js/render.js?v=23"></script>
-<script src="js/ui.js?v=23"></script>
+  <dialog id="panel"><form method="dialog"><button class="close" aria-label="Close">×</button></form><div id="content"></div></dialog>
+  <script src="js/llm.js?v=22"></script>
+  <script src="js/crownball.js"></script>
+  <script src="js/tape.js"></script>
+  <script src="js/arena.js"></script>
+  <script src="js/stadium.js"></script>
+  <script src="js/broadcast-ui.js"></script>
 </body>
 </html>

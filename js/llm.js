@@ -135,7 +135,7 @@
     const { provider: p, model } = parseRef(ref);
     const prov = PROVIDERS[p];
     if (!prov) throw err('config', `unknown provider "${p}"`);
-    const key = (S.keys[p] || '').trim();
+    const key = (opts.apiKey || S.keys[p] || '').trim();
     if (!key && p !== 'custom') throw err('no_key', `no API key set for ${prov.label}`);
     let url = prov.url;
     if (p === 'custom') url = S.customBase.replace(/\/+$/, '') + '/chat/completions';

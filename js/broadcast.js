@@ -61,6 +61,17 @@
 
   const sum = moves => moves.reduce((n, m) => n + m.troops, 0);
 
+  // An edit picks *messages*, not a pair of conversation partners. Two successive
+  // speakers may be talking to different people, or addressing everyone.
+  function dialogue(events, voices, clips) {
+    const messages = events.filter(e => e.type === 'say' || e.type === 'whisper');
+    const selected = voices ? voices.map(([pid, n]) => n
+      ? messages.filter(m => m.pid === pid && m.type === 'whisper')[n - 1]
+      : messages.find(m => m.pid === pid && m.type === 'say'))
+      : clips.map((clip, pid) => messages.find(m => m.pid === pid && m.text.includes(clip)));
+    return selected.map((m, i) => ({ ...m, clip: clips?.[i] ?? m.text }));
+  }
+
   // Preserve one orders-phase position for the analyst. No map generation, new model
   // decisions or time travel beyond that round: every other order is held constant.
   function fork(s) {
@@ -209,5 +220,5 @@
     if (!first.def && first.troops * 2 <= second.pow) return `The upgrade adds ${first.pow - first.troops * 2} power and flips the result.`;
     return `A margin of ${first.pow - second.pow} power. ${e.left === 1 ? 'Just one survivor.' : `${e.left} soldiers survive.`}`;
   }
-  return { begin, reveal, matchup, tactic, turningPoint, fork, turningMove };
+  return { begin, reveal, dialogue, matchup, tactic, turningPoint, fork, turningMove };
 });

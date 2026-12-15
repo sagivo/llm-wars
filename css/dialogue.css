@@ -1,0 +1,106 @@
+/* The speaker owns the left edge of every line, even when the roles reverse. */
+.now { container-type: inline-size; }
+.now-card.dialogue {
+  display: grid;
+  grid-template-columns: clamp(92px,17cqw,165px) minmax(0,1fr);
+  grid-template-rows: auto minmax(0,1fr) auto;
+  column-gap: clamp(14px,2cqw,28px);
+  padding-left: 0;
+  border-color: var(--pc);
+  background: linear-gradient(108deg,color-mix(in srgb,var(--pc) 34%,var(--bg2)),var(--bg2) 44%);
+}
+.speaker-face { grid-row: 1 / -1; position: relative; }
+.speaker-face::before {
+  content: ''; position: absolute; inset: -16px 0;
+  background: linear-gradient(160deg,transparent, var(--pc));
+  clip-path: polygon(0 0,100% 0,78% 100%,0 100%);
+}
+.speaker-face .crest { position: absolute; inset: 15%; width: 70%; height: 70%; }
+.speaker-face .portrait { inset: auto auto -12px 2%; height: auto; width: 100%; max-height: calc(100% + 15px); filter: drop-shadow(0 4px 7px #0814277a); }
+.dialogue-head, .speaker-name, .listener-name, .dialogue-meta, .dialogue-meta > span, .caster { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.dialogue-head { grid-column: 2; grid-row: 1; gap: 12px; font: 800 clamp(21px,3.1cqw,30px)/1.15 var(--display); }
+.dialogue .stamp { grid-column: 2; grid-row: 1; align-self: center; justify-self: end; }
+.dialogue:has(.stamp) .dialogue-head { margin-right: 94px; }
+.dialogue-head .pc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.speaker-name { gap: 10px; }
+.speaker-name .pc { color: color-mix(in srgb,var(--c) 48%,white); }
+.speaker-to { flex: none; font-size: 0; color: #b7cbe6; }
+.speaker-to span { font: 600 22px/1 var(--font); }
+.listener-name { font-size: .76em; color: #dae6fa; }
+.listener-name svg { width: 1.45em; height: 1.45em; flex: none; }
+.listener-name .portrait { transform: scaleX(-1); }
+.dialogue .nw-body { display: flex; flex-direction: column; justify-content: safe center; margin: 3px 0; font-size: clamp(18px,2.45cqw,24px); }
+.dialogue q { color: #f7faff; line-height: 1.36; font-weight: 500; text-wrap: pretty; }
+.dialogue-meta { color: #b7cbe6; font-size: 12px; font-weight: 600; gap: 14px; }
+.dialogue-meta > span:first-child, .caster { color: #e2ebfa; font-weight: 800; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
+.dialogue-meta svg, .caster svg { width: 15px; height: 15px; }
+.dialogue-meta > span + span { border-left: 1px solid #ffffff3d; padding-left: 14px; }
+.dialogue .nw-bar i { background: var(--pc); }
+.caster { border-right: 1px solid var(--line2); padding-right: 10px; }
+
+/* Speaker marks also work with audio off, on the game clock's pause state. */
+.voice-bars { display: inline-flex; align-items: center; flex: none; gap: 2px; height: .92em; color: color-mix(in srgb,var(--pc) 70%,white); }
+.voice-bars i { display: block; width: .125em; height: 100%; background: currentColor; border-radius: 2px; animation: speech .48s ease-in-out infinite alternate; }
+.voice-bars i:nth-child(2) { animation-delay: -.33s; }
+.voice-bars i:nth-child(3) { animation-delay: -.17s; }
+.voice-bars i:nth-child(4) { animation-delay: -.44s; }
+.voice-bars i:nth-child(5) { animation-delay: -.06s; }
+@keyframes speech { from { transform: scaleY(.28); } to { transform: scaleY(1); } }
+.paused .voice-bars i { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) {
+  .voice-bars i:nth-child(odd) { transform: scaleY(.48); }
+}
+.watching .score-row[data-voice="Listening"], .chip[data-voice="Listening"], .play-note[data-voice="Listening"] { background: var(--bg2); }
+.score-row[data-voice="Speaking"], .chip[data-voice="Speaking"] { box-shadow: inset 0 0 0 2px var(--pc); }
+.score-row[data-voice] .team small, .play-note[data-voice] button span:not(.voice-role) { display: none; }
+.team .voice-role, .play-note button .voice-role { display: block; font: 700 11px var(--font); color: #c6d5ef; }
+[data-voice="Speaking"] .voice-role { color: color-mix(in srgb,var(--pc) 48%,white); }
+.team .voice-role:empty, .play-note button .voice-role:empty { display: none; }
+.chip[data-voice] .ch-nm { animation: none; }
+.chip .voice-bars { display: none; }
+.chip[data-voice="Speaking"] .voice-bars { display: inline-flex; margin-right: 4px; vertical-align: middle; gap: 1px; }
+.chip[data-voice="Listening"] .ch-nm::before { content: '→ '; }
+.t-head .crest { width: 26px; height: 27px; }
+.t-pub .t-to { color: #91cbff; }
+.f-turn .on-air { outline: 2px solid var(--pc); outline-offset: 2px; border-radius: 6px; }
+.f-turn:has(.on-air) .t-head::after { content: 'Speaking'; color: #e2ebfa; font-size: 11px; }
+@media (min-width: 901px) and (max-width: 1220px) {
+  .watching .team .voice-role { font-size: 10px; }
+}
+@media (min-width: 901px) {
+  .watching .players:has(.score-row:nth-child(5)) .voice-role { display: none; }
+}
+@container (max-width: 540px) {
+  .now-card.dialogue { grid-template-columns: 50px minmax(0,1fr); column-gap: 9px; padding: 8px 13px 11px; }
+  .dialogue .speaker-face { grid-row: 1; height: 44px; }
+  .speaker-face::before { inset: -8px -3px 0; }
+  .speaker-face .crest { inset: 0; height: 100%; width: 100%; }
+  .dialogue-head { gap: 7px; font-size: 21px; }
+  .speaker-name { gap: 5px; }
+  .speaker-to span { font-size: 17px; }
+  .listener-name { gap: 3px; font-size: 16px; }
+  .dialogue:has(.stamp) .dialogue-head { margin-right: 0; }
+  .dialogue .stamp { grid-row: 3; transform: none; font-size: 10px; padding: 2px 5px; gap: 2px; }
+  .dialogue .stamp svg { width: 12px; height: 12px; }
+  .dialogue .nw-body, .dialogue-meta { grid-column: 1 / -1; }
+  .dialogue-meta { grid-row: 3; }
+  .dialogue .nw-body { font-size: 17px; }
+  .dialogue-meta { font-size: 11px; }
+  .caster, .caster + .nw-kick { font-size: 10px; letter-spacing: .055em; }
+}
+@container (max-width: 359px) {
+  .dialogue-head { gap: 5px; font-size: 18px; }
+  .listener-name { font-size: 14px; }
+  .listener-name svg, .dialogue .stamp svg { display: none; }
+  .dialogue-meta { gap: 7px; }
+  .dialogue-meta > span + span { padding-left: 7px; }
+}
+@media (max-width: 359px) { .ch-model { display: none; } }
+@media (max-height: 560px) and (max-width: 900px) {
+  .now-card.dialogue { padding-block: 4px 7px; }
+  .speaker-face .portrait { bottom: -7px; }
+  .dialogue .nw-body { margin-block: 1px; }
+  @container (max-width: 540px) {
+    .dialogue .speaker-face { height: 29px; align-self: center; }
+  }
+}

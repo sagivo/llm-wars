@@ -584,7 +584,9 @@
       const el = document.createElement('div');
       el.className = 'bubble' + (opts.kind ? ' bubble-' + opts.kind : '');
       el.style.setProperty('--pc', p.color);
-      const who = document.createElement('div'); who.className = 'bubble-who'; who.textContent = p.name;
+      const who = document.createElement('div'); who.className = 'bubble-who';
+      who.textContent = opts.to >= 0 ? `${p.name} → ${this.s.players[opts.to].name} · Private`
+        : opts.to === -1 ? `${p.name} → Everyone · Public` : p.name;
       const tx = document.createElement('div'); tx.className = 'bubble-text'; tx.textContent = text;
       el.append(who, tx);
       this.layer.appendChild(el);
@@ -753,7 +755,7 @@
       const focus = sp ? sp.pid : this.hl;
       if (focus >= 0 && this.s.players[focus]) {
         const age = sp ? now - sp.t0 : 1e9;
-        const a = sp ? Math.max(0, Math.min(1, age / 220, (sp.dur - age) / 350)) : 1;
+        const a = sp && !this.opts.reduced ? .55 + .45 * Math.min(1, age / 220, (sp.dur - age) / 350) : 1;
         // one fill per shade (the rest, the ones it whispers to) and one outline, not one per territory
         const rest = new Path2D(), told = new Path2D(), mine = new Path2D();
         for (let i = 0; i < terr.length; i++) {
@@ -769,15 +771,24 @@
           for (const q of sp.to) {
             const qp = this.s.players[q]; if (!qp) continue;
             const c = this.curve(fp.capital, qp.capital, 0.12);
-            const k = Math.min(1, age / 500);
+            const k = this.opts.reduced ? 1 : Math.min(1, .35 + age / 750);
             const pts = []; for (let j = 0; j <= 30; j++) pts.push(this.curvePt(c, 0.05 + 0.9 * (j / 30) * k));
             ctx.lineCap = 'round';
             ctx.strokeStyle = `rgba(10,12,24,${0.5 * a})`; ctx.lineWidth = 6 * px; ctx.setLineDash([]);
             ctx.beginPath(); pts.forEach(([x, y], j) => (j ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke();
-            ctx.strokeStyle = rgba(fp.color, a); ctx.lineWidth = 3 * px; ctx.setLineDash([7 * px, 6 * px]); ctx.lineDashOffset = -rnow / 40 * px;
+            ctx.strokeStyle = rgba(fp.color, a); ctx.lineWidth = 3 * px; ctx.setLineDash([7 * px, 6 * px]); ctx.lineDashOffset = this.opts.reduced ? 0 : -age / 34 * px;
             ctx.beginPath(); pts.forEach(([x, y], j) => (j ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke();
             ctx.setLineDash([]);
-            if (k >= 1) { const [mx, my] = this.curvePt(c, 0.5); th.drawLetter(ctx, this, mx, my, fp.color, a); this.wt(ctx); }
+            if (k >= 1) {
+              const [mx, my] = this.curvePt(c, 0.5);
+              th.drawLetter(ctx, this, mx, my, fp.color, a); this.wt(ctx);
+              // The point stays aimed at the recipient even on a rotated island.
+              const [x,y] = this.curvePt(c,.74), [u,v] = this.curvePt(c,.70);
+              ctx.save(); ctx.translate(x,y); ctx.rotate(Math.atan2(y-v,x-u));
+              ctx.beginPath(); ctx.moveTo(-6*px,-7*px); ctx.lineTo(6*px,0); ctx.lineTo(-6*px,7*px);
+              ctx.lineWidth=6*px; ctx.strokeStyle='#0b1527'; ctx.stroke();
+              ctx.lineWidth=3*px; ctx.strokeStyle='#fff'; ctx.stroke(); ctx.restore();
+            }
           }
         }
       }
@@ -786,7 +797,7 @@
       for (const a of P) for (const b of P) {
         if (a.id >= b.id || !(alive ? alive[a.id] : a.alive) || !(alive ? alive[b.id] : b.alive) || !allied[a.id][b.id]) continue;
         // watching, an alliance is drawn only while the story is about both of its members
-        if (this.engagement || this.arrows.length) continue;
+        if (this.engagement || this.arrows.length || sp) continue;
         const af = this.detail ? null : this.allyFocus;
         if (af && !(af.has(a.id) && af.has(b.id))) continue;
         this.wt(ctx); th.drawAlliance(ctx, this, a, b);
@@ -822,9 +833,15 @@
         this.st(ctx); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round'; th.drawSite(ctx, this, site);
       }
       stamp.post = 1;
-      if (!this.engagement && this.opts.labels !== false) for (const site of sites) { this.st(ctx); th.drawLabel(ctx, this, site); }
+      const talking = s => sp && s.isCap && (sp.pid === s.own || sp.to.includes(s.own));
+      if (!this.engagement && this.opts.labels !== false) for (const site of sites) {
+        // On small maps the other town names can cover the route and the seal.
+        // Keep their outlines, with the objective named in the strip above.
+        if (talking(site) || (sp && (this.H < 230 || (this.W < 500 && site.i !== beacon?.tid)))) continue;
+        this.st(ctx); th.drawLabel(ctx, this, site);
+      }
       // Keep the rulers connected to the action even when the camera turns the island.
-      if (this.broadcast && !this.engagement) {
+      if (this.broadcast && !sp && !this.engagement) {
         this.st(ctx); ctx.save();
         const small = this.W < 500;
         ctx.font = `800 ${small ? 10 : 12}px Inter, system-ui`;
@@ -889,7 +906,8 @@
         return true;
       });
       // thinking marks above capitals
-      for (const pid of this.thinking) {
+      if (sp) this.drawSpeakers(ctx, sites.filter(talking), sp, now);
+      else for (const pid of this.thinking) {
         const p = P[pid]; if (!p || !p.alive) continue;
         const [x, y] = this.centerOf(p.capital);
         this.st(ctx); th.drawThinking(ctx, this, x, y, p, this.R);
@@ -916,6 +934,53 @@
         b.el.classList.toggle('below', below);
         b.el.style.setProperty('--tail', (x - left) + 'px');
       }
+    }
+    drawSpeakers(ctx, sites, spot, now) {
+      this.st(ctx); ctx.save();
+      const landscape = this.H < 230 && this.W > 500;
+      const small = this.W < 500 || landscape, h = small ? 23 : 29, pad = small ? 8 : 10;
+      const phase = this.opts.reduced ? 0 : (now - spot.t0) / 180;
+      ctx.font = `800 ${small ? 11 : 14}px Inter, system-ui`;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      let prior;
+      for (const site of sites) {
+        const p = this.s.players[site.own], sender = spot.pid === p.id;
+        const name = p.name.length > 15 ? p.name.slice(0,14) + '…' : p.name;
+        const label = sender ? `${name} · ${spot.to.length ? 'Speaking' : 'Public'}` : `To ${name}`;
+        const bars = sender ? 19 : 0;
+        const w = Math.ceil(ctx.measureText(label).width) + 2 * pad + bars;
+        let x = Math.max(4, Math.min(this.W-w-4, site.x-w/2));
+        // Place the names outside the line between capitals. Reserve the top
+        // left for camera controls and flip the second tag if capitals are close.
+        const above = site.y - site.R*2.3 - h - 8, below = site.y + site.bottom + 7;
+        const top = this.broadcast && x < 220 ? 44 : 4;
+        const overlaps = y => prior && Math.abs(y-prior.y)<h+4 && x<prior.x+prior.w+4 && x+w+4>prior.x;
+        let y = above >= top && site.y < this.H/2 ? above : below;
+        if (landscape) {
+          // On a shallow island let the labels sit out at sea with leaders to the castles.
+          const left = sites.length === 1 ? site.x < this.W/2 : site.x < sites.find(s => s !== site).x;
+          x = left ? this.W/2 - this.H*.68 - w : this.W/2 + this.H*.68;
+          x = Math.max(4, Math.min(this.W-w-4,x));
+          y = Math.max(top, site.y - h/2);
+          ctx.beginPath(); ctx.moveTo(site.x,site.y); ctx.lineTo(left ? x+w : x,y+h/2);
+          ctx.lineWidth = 2; ctx.strokeStyle = p.color; ctx.stroke();
+        } else if (overlaps(y)) {
+          const beside = x < prior.x ? prior.x - w - 6 : prior.x + prior.w + 6;
+          if (beside >= 4 && beside + w <= this.W-4 && site.x > beside && site.x < beside+w) x = beside;
+          else y = y === below ? above : below;
+        }
+        y = Math.max(4,Math.min(this.H-h-4,y));
+        prior = {x,y,w};
+        ctx.beginPath(); ctx.roundRect(x,y,w,h,7);
+        ctx.fillStyle = sender ? p.dark : '#081326'; ctx.fill();
+        ctx.strokeStyle = sender ? '#fff' : p.color; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = '#fff'; ctx.fillText(label,x+pad+bars,y+h/2);
+        if (sender) for (let j=0; j<4; j++) {
+          const size = 4 + Math.abs(Math.sin(phase + j*1.1))*10;
+          ctx.fillRect(x+pad+j*4, y+(h-size)/2, 2.4, size);
+        }
+      }
+      ctx.restore();
     }
     // captures under way: inside each one's circle, the territory as it ends, copied from the end picture where the
     // camera shows the ground (just above it, on the map canvas)

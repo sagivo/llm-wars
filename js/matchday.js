@@ -1,40 +1,61 @@
-/* Short calls from one local commentary track, synchronized to the pausable game
-   clock. Jumping a round, skipping a beat or changing speed also moves the audio. */
+/* Commentary and quoted messages use separate local audio tracks, but share a
+   single playhead. Skipping a line or changing rounds always stops the old voice. */
 (function () {
   'use strict';
-  const track = new Audio();
-  let source, cues, local;
+  const commentary = new Audio(), dialogue = new Audio();
+  let source, cues, lines, local, dialogueLoad, enabled = false, current = null;
   // A static host may reply to every range request with a full 200. Give the
   // player a seekable local copy so a chapter jump never restarts the opening call.
-  track.preload = 'metadata';
-  function select(siege) {
+  async function load(file) {
+    if (location.protocol === 'file:') return file;
+    try {
+      const r = await fetch(file);
+      if (r.ok) return URL.createObjectURL(await r.blob());
+    } catch { /* fall back to direct media playback */ }
+    return file;
+  }
+  function select(recording) {
+    stop();
+    lines = recording === window.Siege ? DialogueCues.siege : recording === window.FourCrowns ? DialogueCues.crowns
+      : recording === window.FeaturedMatch ? DialogueCues.duel : null;
+    if (lines && !dialogueLoad) {
+      dialogue.preload = 'metadata';
+      dialogueLoad = load('media/dialogue.mp3').then(url => { dialogue.src = url; });
+    }
+    if (!lines || lines === DialogueCues.duel) { cues = null; return; }
+    const siege = recording.siege;
     const file = siege ? 'media/siege.mp3' : 'media/four-crowns.mp3';
+    cues = siege ? SiegeCues : VoiceCues;
     if (source === file) return;
     source = file;
-    cues = siege ? SiegeCues : VoiceCues;
     if (local) URL.revokeObjectURL(local);
-    track.removeAttribute('src'); track.load();
-    if (location.protocol === 'file:') track.src = source;
-    else fetch(file).then(r => {
-      if (!r.ok) throw Error('No commentary track');
-      return r.blob();
-    }).then(blob => {
-      if (source === file) { local = URL.createObjectURL(blob); track.src = local; }
-    }).catch(() => { if (source === file) track.src = file; });
+    commentary.removeAttribute('src'); commentary.load();
+    commentary.preload = 'metadata';
+    load(file).then(url => {
+      if (source !== file) { URL.revokeObjectURL(url); return; }
+      local = url; commentary.src = url;
+    });
   }
-  let enabled = false, current = null;
   function enable(on) {
     enabled = on;
     const b = document.getElementById('btn-volume');
     b.setAttribute('aria-pressed', on);
-    b.setAttribute('aria-label', `Turn ${on ? 'off' : 'on'} commentary and sound`);
+    b.setAttribute('aria-label', `Turn ${on ? 'off' : 'on'} voices, commentary and sound`);
     b.querySelector('use').setAttribute('href', on ? '#i-volume' : '#i-mute');
     if (window.AudioContext) Stadium.enable(on);
-    if (!on) track.pause();
+    if (!on) current?.track.pause();
   }
-  function stop() { track.pause(); current = null; }
+  function stop() { current?.track.pause(); current = null; }
+  // Audio keeps running when a slow or occluded tab throttles animation frames.
+  // Enforce the cut on the media clock too, before the next speaker on the reel.
+  function cutAtEnd() {
+    if (current?.track === this && !this.paused && !this.seeking && this.currentTime * 1000 >= current.start + current.duration) stop();
+  }
+  commentary.addEventListener('timeupdate', cutAtEnd);
+  dialogue.addEventListener('timeupdate', cutAtEnd);
   function sync(clock) {
-    if (!current || !enabled || !track.readyState) return;
+    if (!current || !enabled || !current.track.readyState) return;
+    const { track } = current;
     const rate = Math.max(.85,clock.speed);
     if (clock.speed !== current.speed) {
       track.pause(); current.time = clock.t - current.elapsed * clock.speed / rate; current.speed = clock.speed;
@@ -46,15 +67,15 @@
       const cue = current;
       track.playbackRate = rate;
       track.currentTime = (current.start + elapsed) / 1000;
-      track.play().catch(() => { cue.blocked = true; });
+      track.play().catch(err => { if (err.name !== 'AbortError') cue.blocked = true; });
     }
   }
-  function call(round, key, clock) {
+  function call(round, key, clock, line) {
     stop();
-    const segment = round && key && cues[round - 1]?.[key];
+    const segment = line != null ? lines?.[round - 1]?.[line] : key && cues?.[round - 1]?.[key];
     if (!segment) return 0;
     const [start, duration] = segment;
-    current = { start, duration, time: clock.t, speed:clock.speed, elapsed:0 };
+    current = { track: line != null ? dialogue : commentary, start, duration, time: clock.t, speed:clock.speed, elapsed:0 };
     sync(clock);
     return duration + 220;
   }

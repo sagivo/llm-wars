@@ -21,7 +21,6 @@
 .watching .beacon-strip > svg { filter:drop-shadow(0 0 6px #60f0df70); }
 .watching .beacon-strip strong { font-variant-numeric:tabular-nums; }
 .watching .nw-body { display:flex; flex-direction:column; justify-content:safe center; }
-.watching .k-exchange .nw-body { display:grid; }
 .watching .nw-kick { color:#91cbff; }
 .watching .tone-red .nw-kick { color:#ff98a6; }
 .watching .tone-surf .nw-kick { color:var(--surf); }
@@ -66,9 +65,6 @@
   .watching .nw-body .tp { grid-template-columns:minmax(0,33%) 1fr auto; gap:6px; }
   .watching .nw-body .tape small { display:inline-block; }
   .watching .nw-body .tp-bar { height:9px; }
-  .watching .soundbite { font-size:1em; }
-  .watching .soundbite > div { margin-bottom:7px; }
-  .watching .soundbite + .soundbite { padding-left:20px; border-left:1px solid var(--line2); }
   .watching .now-card:not(:has(.tape)) .nw-title { font-size:1.58em; }
 }
 @media (min-width:901px) and (max-width:1160px) {
@@ -77,7 +73,6 @@
   .watching .nw-body .tape small { display:none; }
 }
 @media (max-width:900px) {
-  .watching .k-exchange .nw-body { display:flex; }
   .director-tools { top:7px; left:7px; gap:4px; }
   .director-tools button { padding:5px 8px; min-height:29px; font-size:11px; }
   .director-tools svg { width:12px; height:12px; }
@@ -91,7 +86,6 @@
   .contact strong { font-size:16px; min-width:1ch; }
   .contact > div { gap:4px; }
   .contact:has(div:nth-child(5)) > b { display:none; }
-  .watching .soundbite { line-height:1.36; }
   .watching .nw-title { font-size:1.16em; }
   .watching .beacon-strip .holder { font-size:11px; }
   .watching .beacon-strip > b { min-width:0; }

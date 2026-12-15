@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=10">
+<link rel="stylesheet" href="css/style.css?v=15">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -39,6 +39,11 @@
     <symbol id="i-spark" viewBox="0 0 16 16"><path d="M8 1.5l1.6 4.9 4.9 1.6-4.9 1.6L8 14.5l-1.6-4.9L1.5 8l4.9-1.6z" fill="currentColor"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-send" viewBox="0 0 16 16"><path d="M2 8l11.5-5.5-3.8 11-2.1-4.4z" fill="currentColor"/></symbol>
+    <symbol id="i-mask" viewBox="0 0 16 16"><path d="M1.8 3.2c2.1-1 4.1-1 6.2 0 2.1-1 4.1-1 6.2 0v3.4c0 3.7-2.7 6.5-6.2 7.1-3.5-.6-6.2-3.4-6.2-7.1z" fill="currentColor"/><path d="M3.9 6.7c.7-.6 1.7-.6 2.4 0M9.7 6.7c.7-.6 1.7-.6 2.4 0M5.4 10.6c1.5-1 3.7-1 5.2 0" fill="none" style="stroke: var(--mask-face, #0b1020)" stroke-width="1.3" stroke-linecap="round"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 16 16"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H7l-3.2 2.6v-2.6H2.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
+    <symbol id="i-users" viewBox="0 0 16 16"><circle cx="5.8" cy="5.4" r="2.4" fill="currentColor"/><path d="M1.3 13.4c.4-2.6 2.2-4 4.5-4s4.1 1.4 4.5 4z" fill="currentColor"/><circle cx="11.4" cy="4.9" r="2" fill="currentColor" opacity=".65"/><path d="M11 8.6c2 0 3.4 1.2 3.8 3.4h-3.5c-.2-1.3-.7-2.4-1.5-3.2.4-.1.8-.2 1.2-.2z" fill="currentColor" opacity=".65"/></symbol>
+    <symbol id="i-megaphone" viewBox="0 0 16 16"><path d="M2 6.2v3.6h2.2L10 13V3L4.2 6.2z" fill="currentColor"/><path d="M12 5.5c.9.7 1.4 1.5 1.4 2.5s-.5 1.8-1.4 2.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M4.6 10.2l.9 3.3h1.9l-.8-3" fill="currentColor"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 16 16"><path d="M1.3 8S3.8 3.5 8 3.5 14.7 8 14.7 8 12.2 12.5 8 12.5 1.3 8 1.3 8z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><circle cx="8" cy="8" r="2.2" fill="currentColor"/></symbol>
   </defs>
 </svg>
 
@@ -49,7 +54,7 @@
       <span class="brand-name">LLM WARS</span>
     </button>
     <div class="round-box">
-      <div class="round-num"><span id="round-label">Round 1</span><span class="round-of" id="round-of">/ 12</span></div>
+      <div class="round-num"><span id="round-label">Round 1</span><span class="round-of" id="round-of">/ 12</span><span class="phase-now" id="phase-now">Diplomacy</span></div>
       <div class="phases" id="phases">
         <span data-ph="talk">Talk</span><i></i><span data-ph="orders">Orders</span><i></i><span data-ph="battle">Battle</span>
       </div>
@@ -69,6 +74,7 @@
 
   <main class="match">
     <aside class="side left" id="side-left">
+      <div class="chips-row" id="chips"></div>
       <div class="share">
         <div class="share-head"><span>Island control</span><span class="share-goal" id="share-goal">First to 9 glory wins</span></div>
         <div class="share-bar" id="share-bar"></div>
@@ -77,39 +83,54 @@
     </aside>
 
     <section class="stage" id="stage">
-      <canvas id="map"></canvas>
-      <div class="bubbles" id="bubbles"></div>
-      <div class="banner" id="banner"></div>
-      <div class="caption" id="caption"><div class="cap-title"></div><div class="cap-sub"></div></div>
-      <div class="legend" id="legend">
-        <span><b class="lg-badge">5</b>soldiers</span>
-        <span><svg class="lg-crown"><use href="#i-crown"/></svg>capital: take it, take the empire</span>
-        <span><svg class="lg-star"><use href="#i-spark"/></svg>gold mine: pays 3</span>
-        <span><svg class="lg-tower"><use href="#i-tower"/></svg>fort level</span>
-        <span><svg class="lg-chain"><use href="#i-chain"/></svg>alliance</span>
+      <div class="view" id="view">
+        <canvas id="map"></canvas>
+        <div class="bubbles" id="bubbles"></div>
+        <div class="banner" id="banner"></div>
+        <button class="key-btn" id="key-btn" aria-label="What the map shows" aria-expanded="false">?</button>
+        <div class="legend" id="legend">
+          <span><b class="lg-army">5</b>a ruler's army</span>
+          <span><b class="lg-militia">2</b>neutral militia</span>
+          <span><svg class="lg-crown"><use href="#i-crown"/></svg>capital: take it, take the empire</span>
+          <span><b class="lg-coin"></b>gold mine: pays 3 a round</span>
+          <span><svg class="lg-tower"><use href="#i-tower"/></svg>fort level</span>
+          <span><svg class="lg-chain"><use href="#i-chain"/></svg>alliance</span>
+        </div>
+        <div class="tooltip" id="tooltip" hidden></div>
+        <div class="orders-bar" id="orders-bar" hidden></div>
+        <div class="picker" id="picker" hidden></div>
       </div>
-      <div class="tooltip" id="tooltip" hidden></div>
-      <div class="orders-bar" id="orders-bar" hidden></div>
-      <div class="picker" id="picker" hidden></div>
+      <div class="now" id="now" role="status" aria-live="polite"></div>
     </section>
 
     <aside class="side right">
-      <button class="sheet-handle" id="sheet-handle" aria-label="Open the war room"><i class="grip"></i><span class="sh-title">War room</span><span class="sh-peek" id="sheet-peek">Messages appear here</span></button>
+      <div class="sheet-top">
+        <span class="sheet-paused" id="sheet-paused"><svg><use href="#i-pause"/></svg>Paused while you read</span>
+        <button class="sheet-close" data-act="sheet-close" aria-label="Close and keep watching"><span>Back to the game</span><svg><use href="#i-x"/></svg></button>
+      </div>
       <div class="feed-head">
         <div class="feed-title">War room<span class="feed-sub">You see everything, including private messages</span></div>
         <div class="chips" id="filters">
           <button data-f="all" class="on">Everything</button>
           <button data-f="talk">Talk</button>
           <button data-f="secrets">Secrets</button>
+          <button data-f="lies" class="f-lies"><svg><use href="#i-mask"/></svg>Lies</button>
           <button data-f="war">Battles</button>
         </div>
         <div class="follow-chip" id="follow-chip" hidden></div>
       </div>
       <div class="feed" id="feed"></div>
+      <div class="rulers" id="rulers" hidden></div>
       <div class="typing" id="typing"></div>
       <div class="composer" id="composer" hidden></div>
     </aside>
   </main>
+
+  <nav class="dock" id="dock" aria-label="Match panels">
+    <button data-tab="feed"><svg><use href="#i-chat"/></svg><span>Transcript</span></button>
+    <button data-tab="lies"><svg><use href="#i-mask"/></svg><span>Lies</span><b class="dock-n" id="dock-lies" hidden>0</b></button>
+    <button data-tab="rulers"><svg><use href="#i-users"/></svg><span>Rulers</span></button>
+  </nav>
 
   <div class="home" id="home">
     <div class="home-card">
@@ -134,9 +155,9 @@
   <div id="toasts"></div>
 </div>
 
-<script src="js/engine.js?v=10"></script>
-<script src="js/llm.js?v=10"></script>
-<script src="js/render.js?v=10"></script>
-<script src="js/ui.js?v=10"></script>
+<script src="js/engine.js?v=15"></script>
+<script src="js/llm.js?v=15"></script>
+<script src="js/render.js?v=15"></script>
+<script src="js/ui.js?v=15"></script>
 </body>
 </html>

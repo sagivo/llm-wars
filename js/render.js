@@ -35,6 +35,10 @@
       this.selected = -1;
       this.targets = new Set();
       this.shake = { t0: 0, amp: 0 };
+      this.cam = { cx: 0, cy: 0, z: 1 }; // the "camera": zooms in on the action, eased every frame
+      this.camT = null;                  // where the camera is heading (null = the whole island)
+      this.marks = new Map();            // territories the current story beat is about: outlined and named
+      this.lastFrame = 0;
       this.dpr = 1;
       this.hitCtx = document.createElement('canvas').getContext('2d');
       this.pad = Object.assign({ t: 30, r: 30, b: 70, l: 30 }, this.opts.pad || {});
@@ -98,19 +102,62 @@
       // portrait screens: turn the island 90° when that makes it clearly bigger
       this.rot = this.opts.allowRotate !== false && turned > flat * 1.18 ? Math.PI / 2 : 0;
       const sc = this.rot ? turned : flat;
-      this.scale = sc;
+      this.baseScale = sc;
       if (!this.rot) {
-        this.M = { a: sc, b: 0, c: 0, d: sc, e: p.l + (aw - (x1 - x0) * sc) / 2 - x0 * sc, f: p.t + (ah - (y1 - y0) * sc) / 2 - y0 * sc };
+        this.B = { a: sc, b: 0, c: 0, d: sc, e: p.l + (aw - (x1 - x0) * sc) / 2 - x0 * sc, f: p.t + (ah - (y1 - y0) * sc) / 2 - y0 * sc };
       } else {
         // screen x = -y·s + e, screen y = x·s + f
-        this.M = { a: 0, b: sc, c: -sc, d: 0, e: p.l + (aw - (y1 - y0) * sc) / 2 + y1 * sc, f: p.t + (ah - (x1 - x0) * sc) / 2 - x0 * sc };
+        this.B = { a: 0, b: sc, c: -sc, d: 0, e: p.l + (aw - (y1 - y0) * sc) / 2 + y1 * sc, f: p.t + (ah - (x1 - x0) * sc) / 2 - x0 * sc };
       }
-      this.ox = this.M.e; this.oy = this.M.f;
+      // the camera rests on the middle of the padded area; zooming keeps the view inside the drawn layers
+      this.V = [p.l + aw / 2, p.t + ah / 2];
+      this.cam = { cx: this.V[0], cy: this.V[1], z: 1 };
+      this._applyCam();
       this._buildLayers();
+      if (this.camT && this.camT.tids) this.focus(this.camT.tids, this.camT.opts);
     }
+    // effective transform = camera ∘ base fit. Everything that draws or picks goes through this.M.
+    _applyCam() {
+      const B = this.B, c = this.cam, z = c.z;
+      const tx = this.V[0] - z * c.cx, ty = this.V[1] - z * c.cy;
+      this.M = { a: B.a * z, b: B.b * z, c: B.c * z, d: B.d * z, e: B.e * z + tx, f: B.f * z + ty };
+      this.scale = this.baseScale * z;
+      this.camX = { z, tx, ty };
+    }
+    // frame these territories (null: back to the whole island)
+    focus(tids, opts) {
+      opts = opts || {};
+      if (!this.s || !tids || !tids.length || !this.B) { this.camT = null; return; }
+      const B = this.B;
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const t of tids) for (const [wx, wy] of this.s.map.terr[t].poly) {
+        const X = B.a * wx + B.c * wy + B.e, Y = B.b * wx + B.d * wy + B.f;
+        x0 = Math.min(x0, X); x1 = Math.max(x1, X); y0 = Math.min(y0, Y); y1 = Math.max(y1, Y);
+      }
+      const pad = opts.pad != null ? opts.pad : 40, maxZ = opts.maxZ || 2;
+      const z = Math.max(1, Math.min(maxZ, (this.W - pad * 2) / Math.max(1, x1 - x0), (this.H - pad * 2) / Math.max(1, y1 - y0)));
+      this.camT = { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, z, tids: tids.slice(), opts };
+      if (opts.instant) { Object.assign(this.cam, { cx: this.camT.cx, cy: this.camT.cy, z }); this._clampCam(); this._applyCam(); }
+    }
+    _clampCam() {
+      const c = this.cam, V = this.V, z = c.z;
+      c.cx = Math.max(V[0] / z, Math.min(this.W - (this.W - V[0]) / z, c.cx));
+      c.cy = Math.max(V[1] / z, Math.min(this.H - (this.H - V[1]) / z, c.cy));
+    }
+    _stepCam(dt) {
+      const t = this.camT || { cx: this.V[0], cy: this.V[1], z: 1 }, c = this.cam;
+      const k = 1 - Math.exp(-dt / 330);
+      c.z += (t.z - c.z) * k; c.cx += (t.cx - c.cx) * k; c.cy += (t.cy - c.cy) * k;
+      if (Math.abs(t.z - c.z) < 0.001) c.z = t.z;
+      this._clampCam();
+      this._applyCam();
+    }
+    // outline and name the territories the story is about right now
+    mark(tids, color) { this.marks.clear(); for (const t of tids || []) if (t >= 0) this.marks.set(t, color || '#FFE08A'); }
+    clearMarks() { this.marks.clear(); }
 
     toScreen(x, y) { const m = this.M; return [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f]; }
-    toWorld(x, y) { const m = this.M; return this.rot ? [(y - m.f) / this.scale, (m.e - x) / this.scale] : [(x - m.e) / this.scale, (y - m.f) / this.scale]; }
+    toWorld(x, y) { const m = this.M, det = m.a * m.d - m.b * m.c, dx = x - m.e, dy = y - m.f; return [(m.d * dx - m.c * dy) / det, (-m.b * dx + m.a * dy) / det]; }
     _wt(ctx, sx, sy) { const m = this.M, d = this.dpr; ctx.setTransform(d * m.a, d * m.b, d * m.c, d * m.d, d * m.e + (sx || 0), d * m.f + (sy || 0)); }
     pick(x, y) {
       if (!this.s) return -1;
@@ -120,7 +167,7 @@
     }
     centerOf(t) { const c = this.s.map.terr[t].c; return this.toScreen(c[0], c[1]); }
 
-    _worldCtx(ctx) { this._wt(ctx, 0, 0); }
+    _worldCtx(ctx) { const m = this.B, d = this.dpr; ctx.setTransform(d * m.a, d * m.b, d * m.c, d * m.d, d * m.e, d * m.f); }
 
     _buildLayers() {
       const W = this.cv.width, H = this.cv.height;
@@ -139,7 +186,7 @@
       }
       g.globalAlpha = 1;
       this._worldCtx(g);
-      const px = 1 / this.scale;
+      const px = 1 / this.baseScale;
       g.lineJoin = 'round'; g.lineCap = 'round';
       for (const [w, a] of [[46, 0.05], [30, 0.07], [18, 0.1], [10, 0.14]]) { g.strokeStyle = `rgba(120,220,235,${a})`; g.lineWidth = w * px; g.stroke(this.coast); }
       g.save(); if (this.rot) g.translate(9 * px, 0); else g.translate(0, 9 * px); g.fillStyle = 'rgba(2,10,20,0.45)'; g.fill(this.island); g.restore();
@@ -151,12 +198,22 @@
       // overlay: inner shading, texture, decorations (owner-independent)
       const ov = mk(); const o = ov.getContext('2d');
       this._worldCtx(o);
+      const opx = 1 / this.baseScale;
       o.lineJoin = 'round';
       const terr = this.s.map.terr;
       terr.forEach((t, i) => {
         o.save(); o.clip(this.paths[i]);
-        o.strokeStyle = 'rgba(0,0,0,0.16)'; o.lineWidth = 10 * px; o.stroke(this.paths[i]);
-        o.strokeStyle = 'rgba(255,255,255,0.13)'; o.lineWidth = 3 * px; o.stroke(this.paths[i]);
+        o.strokeStyle = 'rgba(0,0,0,0.16)'; o.lineWidth = 10 * opx; o.stroke(this.paths[i]);
+        o.strokeStyle = 'rgba(255,255,255,0.13)'; o.lineWidth = 3 * opx; o.stroke(this.paths[i]);
+        // gold mines glitter: a warm inner rim and veins of gold, so the rich land is obvious at a glance
+        if (t.rich) {
+          o.strokeStyle = 'rgba(255,214,107,0.55)'; o.lineWidth = 7 * opx; o.stroke(this.paths[i]);
+          const r3 = mulberry(100 + i);
+          for (let k = 0; k < 7; k++) {
+            const a = r3() * Math.PI * 2, d = 14 + r3() * 26;
+            this._sparkle(o, t.c[0] + Math.cos(a) * d, t.c[1] + Math.sin(a) * d * 0.8, 2.6 + r3() * 2.4);
+          }
+        }
         const lg = o.createLinearGradient(t.c[0] - 60, t.c[1] - 60, t.c[0] + 60, t.c[1] + 60);
         lg.addColorStop(0, 'rgba(255,255,255,0.10)'); lg.addColorStop(1, 'rgba(0,0,0,0.08)');
         o.fillStyle = lg; o.fill(this.paths[i]);
@@ -165,6 +222,13 @@
       const r2 = mulberry(11);
       for (const t of terr) for (const [x, y] of t.decor) this._decor(o, t.kind, x, y, r2);
       this.ovLayer = ov;
+    }
+
+    _sparkle(g, x, y, s) {
+      g.save(); g.translate(x, y);
+      g.fillStyle = 'rgba(255,220,120,0.85)';
+      g.beginPath(); g.moveTo(0, -s); g.quadraticCurveTo(0, 0, s, 0); g.quadraticCurveTo(0, 0, 0, s); g.quadraticCurveTo(0, 0, -s, 0); g.quadraticCurveTo(0, 0, 0, -s); g.fill();
+      g.restore();
     }
 
     _decor(g, kind, x, y, rng) {
@@ -267,6 +331,8 @@
     draw() {
       if (!this.s || !this.bgLayer) return;
       const ctx = this.ctx, now = this.now(), rnow = performance.now();
+      this._stepCam(Math.min(100, rnow - (this.lastFrame || rnow)));
+      this.lastFrame = rnow;
       const px = 1 / this.scale;
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       let sx = 0, sy = 0;
@@ -274,7 +340,10 @@
         const k = 1 - (now - this.shake.t0) / 500;
         if (k > 0) { sx = (Math.random() - 0.5) * this.shake.amp * k * this.dpr; sy = (Math.random() - 0.5) * this.shake.amp * k * this.dpr; } else this.shake.amp = 0;
       }
-      ctx.drawImage(this.bgLayer, sx, sy);
+      const cz = this.camX, d = this.dpr;
+      const layer = img => { ctx.setTransform(cz.z, 0, 0, cz.z, d * cz.tx + sx, d * cz.ty + sy); ctx.drawImage(img, 0, 0); };
+      ctx.fillStyle = '#071c2e'; ctx.fillRect(0, 0, this.cv.width, this.cv.height);
+      layer(this.bgLayer);
       this._wt(ctx, sx, sy);
       // foam ripple
       const ph = (rnow / 2600) % 1;
@@ -295,8 +364,7 @@
           if (k >= 1) this.wipes.delete(i);
         } else { ctx.fillStyle = this.colorOf(own); ctx.fill(this.paths[i]); }
       }
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.drawImage(this.ovLayer, sx, sy);
+      layer(this.ovLayer);
       this._wt(ctx, sx, sy);
       // borders
       ctx.lineCap = 'round';
@@ -324,6 +392,13 @@
         if (k >= 1) { this.pulses.delete(t); continue; }
         ctx.fillStyle = rgba(p.color.startsWith('#') ? p.color : '#ffffff', 0.45 * (1 - k)); ctx.fill(this.paths[t]);
       }
+      // the territories the current beat is about: a bright animated outline
+      for (const [t, col] of this.marks) {
+        const a = 0.65 + 0.35 * Math.sin(rnow / 220);
+        ctx.strokeStyle = 'rgba(10,12,24,0.6)'; ctx.lineWidth = 6 * px; ctx.setLineDash([]); ctx.stroke(this.paths[t]);
+        ctx.strokeStyle = rgba(col, a); ctx.lineWidth = 3 * px; ctx.setLineDash([9 * px, 6 * px]); ctx.lineDashOffset = -rnow / 35 * px; ctx.stroke(this.paths[t]);
+        ctx.setLineDash([]);
+      }
       // spotlight / highlight: dim the rest of the island, draw whisper lines
       const sp = this.spot && now - this.spot.t0 < this.spot.dur ? this.spot : null;
       const focus = sp ? sp.pid : this.hl;
@@ -333,7 +408,7 @@
         for (let i = 0; i < terr.length; i++) {
           const o = this.view.own[i];
           if (o === focus) continue;
-          const dimmer = sp && sp.to.includes(o) ? 0.22 : 0.6;
+          const dimmer = sp && sp.to.includes(o) ? 0.18 : 0.5;
           ctx.fillStyle = `rgba(6,12,26,${dimmer * a})`; ctx.fill(this.paths[i]);
         }
         ctx.strokeStyle = `rgba(255,255,255,${0.85 * a})`; ctx.lineWidth = 2.2 * px;
@@ -385,7 +460,7 @@
       for (const a of this.planned) this._arrow(ctx, Object.assign({ t0: 0, dur: 1 }, a), now, px, true);
       // badges
       ctx.setTransform(this.dpr, 0, 0, this.dpr, sx, sy);
-      const R = Math.max(10, Math.min(19, this.scale * 15));
+      const R = Math.max(11, Math.min(19 + (this.cam.z - 1) * 7, this.scale * 17));
       for (let i = 0; i < terr.length; i++) {
         const target = this.view.troops[i];
         this.shown[i] += (target - this.shown[i]) * 0.18;
@@ -489,29 +564,93 @@
       const [x, y] = this.centerOf(i);
       // a replay shows the capitals as they were in that round; live play uses the current ones
       const isCap = this.view.caps ? own >= 0 && this.view.caps[own] === i : t.capitalOf >= 0 && own === t.capitalOf;
-      const r = isCap ? R * 1.18 : R;
+      const n = Math.round(this.shown[i]);
       const pulse = this.pulses.get(i);
       const pk = pulse ? 1 + 0.25 * Math.sin(Math.min(1, (this.now() - pulse.t0) / 700) * Math.PI) : 1;
       ctx.save(); ctx.translate(x, y); ctx.scale(pk, pk);
-      ctx.fillStyle = 'rgba(5,8,18,0.35)'; ctx.beginPath(); ctx.arc(0, 2, r + 2.5, 0, TAU); ctx.fill();
-      ctx.fillStyle = this.darkOf(own); ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU); ctx.fill();
-      ctx.lineWidth = isCap ? 3 : 2; ctx.strokeStyle = isCap ? '#FFD66B' : 'rgba(255,255,255,0.92)'; ctx.stroke();
-      const n = Math.round(this.shown[i]);
-      ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.font = `800 ${Math.round(r * (n >= 100 ? 0.8 : n >= 10 ? 0.95 : 1.08))}px Inter, system-ui, sans-serif`;
-      ctx.fillText(String(n), 0, 1);
-      if (isCap) this._crown(ctx, 0, -r - 7, r * 0.75);
-      if (t.rich) this._star(ctx, r * 0.82, -r * 0.82, r * 0.42);
-      const fort = (this.view.fort || [])[i] || 0;
-      if (fort) this._fort(ctx, -r * 0.86, r * 0.72, r * 0.5, fort);
-      ctx.restore();
-      if (this.scale > 0.62 && this.opts.labels !== false) {
-        ctx.font = `600 ${Math.round(Math.max(9, Math.min(11.5, this.scale * 10)))}px Inter, system-ui, sans-serif`;
-        ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-        ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineJoin = 'round';
-        ctx.strokeText(t.name, x, y + r + 4);
-        ctx.fillStyle = 'rgba(25,22,32,0.82)'; ctx.fillText(t.name, x, y + r + 4);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+      let r, top, bottom;
+      if (own < 0) {
+        // neutral militia: a small muted chip, so the rulers' armies stand out
+        r = R * 0.6;
+        if (n > 0) {
+          ctx.fillStyle = 'rgba(86,70,44,0.72)'; ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU); ctx.fill();
+          ctx.lineWidth = 1.2; ctx.strokeStyle = 'rgba(255,244,214,0.5)'; ctx.stroke();
+          ctx.fillStyle = '#F4E8CC'; ctx.font = `700 ${Math.round(r * 1.12)}px Inter, system-ui, sans-serif`;
+          ctx.fillText(String(n), 0, 0.5);
+        } else { ctx.fillStyle = 'rgba(86,70,44,0.45)'; ctx.beginPath(); ctx.arc(0, 0, 2.5, 0, TAU); ctx.fill(); }
+        top = -r; bottom = r;
+      } else {
+        // a ruler's army: a shield in its colours, bigger for a bigger army; an empty one is a hollow outline
+        const p = this.s.players[own];
+        r = R * (n <= 0 ? 0.72 : Math.min(1.45, 0.86 + Math.sqrt(n) * 0.1)) * (isCap ? 1.08 : 1);
+        this._shieldPath(ctx, r, 0, 2.2); ctx.fillStyle = 'rgba(5,8,18,0.42)'; ctx.fill();
+        this._shieldPath(ctx, r);
+        if (n > 0) {
+          ctx.fillStyle = p.dark; ctx.fill();
+          ctx.save(); ctx.clip(); ctx.fillStyle = p.color; ctx.fillRect(-r * 1.1, -r * 1.1, r * 2.2, r * 0.5); ctx.restore();
+          this._shieldPath(ctx, r);
+        } else { ctx.fillStyle = 'rgba(10,14,28,0.55)'; ctx.fill(); }
+        ctx.lineWidth = isCap ? 3 : 2.2; ctx.strokeStyle = isCap ? '#FFD66B' : n > 0 ? '#ffffff' : p.color; ctx.stroke();
+        ctx.font = `800 ${Math.round(r * (n >= 100 ? 0.8 : n >= 10 ? 0.98 : 1.12))}px Inter, system-ui, sans-serif`;
+        ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.35)'; ctx.strokeText(String(n), 0, r * 0.12);
+        ctx.fillStyle = n > 0 ? '#fff' : 'rgba(255,255,255,0.6)'; ctx.fillText(String(n), 0, r * 0.12);
+        top = -r * 1.02; bottom = r * 1.22;
       }
+      if (isCap) this._crown(ctx, 0, top - 6, Math.max(6, r * 0.72));
+      if (t.rich) this._coin(ctx, r * 0.95 + 3, top + 2, Math.max(5.5, R * 0.44), R >= 14);
+      const fort = (this.view.fort || [])[i] || 0;
+      if (fort) this._fort(ctx, -r * 0.95 - 2, bottom - r * 0.45, Math.max(5, r * 0.48), fort);
+      ctx.restore();
+      // names only where they help: the territories in the story right now, or everywhere once zoomed in enough
+      const marked = this.marks.has(i);
+      if (this.opts.labels !== false && (marked || this.scale > 0.92)) {
+        const fs = marked ? 12 : Math.round(Math.max(9, Math.min(11.5, this.scale * 10)));
+        ctx.font = `${marked ? 800 : 600} ${fs}px Inter, system-ui, sans-serif`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+        const ly = y + bottom + 5;
+        if (marked) {
+          const w = ctx.measureText(t.name).width + 12;
+          // keep the name on screen even when the territory sits at the edge of the view
+          const lx = Math.max(w / 2 + 4, Math.min(this.W - w / 2 - 4, x));
+          const lyy = Math.min(ly, this.H - fs - 8);
+          ctx.fillStyle = 'rgba(8,12,24,0.86)'; roundRect(ctx, lx - w / 2, lyy - 2, w, fs + 6, 6); ctx.fill();
+          ctx.fillStyle = this.marks.get(i); ctx.fillText(t.name, lx, lyy + 1);
+        } else {
+          ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineJoin = 'round';
+          ctx.strokeText(t.name, x, ly);
+          ctx.fillStyle = 'rgba(25,22,32,0.82)'; ctx.fillText(t.name, x, ly);
+        }
+      }
+    }
+    _shieldPath(ctx, r, dx, dy) {
+      dx = dx || 0; dy = dy || 0;
+      const w = r * 0.98, top = -r * 1.02 + dy, mid = r * 0.28 + dy, bot = r * 1.22 + dy, c = r * 0.24;
+      ctx.beginPath();
+      ctx.moveTo(dx - w, top + c);
+      ctx.quadraticCurveTo(dx - w, top, dx - w + c, top);
+      ctx.lineTo(dx + w - c, top);
+      ctx.quadraticCurveTo(dx + w, top, dx + w, top + c);
+      ctx.lineTo(dx + w, mid);
+      ctx.quadraticCurveTo(dx + w * 0.92, bot - r * 0.38, dx, bot);
+      ctx.quadraticCurveTo(dx - w * 0.92, bot - r * 0.38, dx - w, mid);
+      ctx.closePath();
+    }
+    // a gold coin: this land pays 3 gold a round
+    _coin(ctx, x, y, s, label) {
+      ctx.save(); ctx.translate(x, y);
+      ctx.fillStyle = 'rgba(5,8,18,0.45)'; ctx.beginPath(); ctx.arc(0.6, 1.4, s + 0.8, 0, TAU); ctx.fill();
+      const g = ctx.createRadialGradient(-s * 0.35, -s * 0.4, s * 0.1, 0, 0, s);
+      g.addColorStop(0, '#FFF3B8'); g.addColorStop(0.55, '#FFD24D'); g.addColorStop(1, '#D9971A');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, s, 0, TAU); ctx.fill();
+      ctx.lineWidth = 1.2; ctx.strokeStyle = '#7A5200'; ctx.stroke();
+      ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(122,82,0,0.55)'; ctx.beginPath(); ctx.arc(0, 0, s * 0.58, 0, TAU); ctx.stroke();
+      if (label) {
+        ctx.font = `800 ${Math.round(s * 1.3)}px Inter, system-ui, sans-serif`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+        ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(10,12,24,0.85)'; ctx.strokeText('+3', s + 2, 0.5);
+        ctx.fillStyle = '#FFD66B'; ctx.fillText('+3', s + 2, 0.5);
+      }
+      ctx.restore();
     }
     _crown(ctx, x, y, s) {
       ctx.save(); ctx.translate(x, y);
@@ -533,14 +672,6 @@
       ctx.fillText(String(lvl), 0, s * 0.2);
       ctx.restore();
     }
-    _star(ctx, x, y, s) {
-      ctx.save(); ctx.translate(x, y);
-      ctx.beginPath();
-      for (let k = 0; k < 10; k++) { const a = -Math.PI / 2 + k * Math.PI / 5, rr = k % 2 ? s * 0.45 : s; ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); }
-      ctx.closePath(); ctx.fillStyle = '#FFD66B'; ctx.fill(); ctx.lineWidth = 1.2; ctx.strokeStyle = '#6B4A00'; ctx.stroke();
-      ctx.restore();
-    }
-
     _fx(ctx, f, now, px) {
       const k = (now - f.t0) / f.dur;
       if (k >= 1) return false;

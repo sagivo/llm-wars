@@ -252,6 +252,19 @@ check('start: capitals hold 6 soldiers behind a level 1 fort, every ruler has 5 
   check('orders: ids or names accepted, troops clamped, foreign land rejected', v.moves.length === 2 && v.moves[1].troops === 2 && v.warnings.length >= 2, JSON.stringify(v));
   const t = E.validateTalk(s, 0, { public: 'x'.repeat(400), private: [{ to: 'P2', text: 'hi' }, { to: s.players[2].name, text: 'yo' }, { to: 'P3', text: 'third' }], ally: ['P2', 'P1'], break: [] });
   check('talk: messages trimmed, two private max, self-alliance dropped', t.public.length <= 220 && t.private.length === 2 && t.ally.length === 1 && t.ally[0] === 1);
+  const tl = E.validateTalk(s, 0, { public: 'Peace!', public_truth: 'LIE', private: [{ to: 'P2', text: 'a', truth: 'honest' }, { to: 'P3', text: 'b', honest: false }] });
+  const t0 = E.validateTalk(s, 0, { public: 'Hi', private: [{ to: 'P2', text: 'a', truth: 'maybe?' }] });
+  check('talk: truth labels are read (lie, honest, honest:false) and unknown labels dropped', tl.publicTruth === 'lie' && tl.private[0].truth === 'honest' && tl.private[1].truth === 'lie' && t0.publicTruth === '' && t0.private[0].truth === '');
+}
+{
+  // lies: a self-labeled lie, or an unlabeled whisper to a ruler you then attack; an honest warning you carry out is not
+  const s = board(); const [a, b, c] = chain(s);
+  s.own[a] = 0; s.troops[a] = 9; s.own[b] = 1; s.troops[b] = 2; s.own[c] = 2; s.troops[c] = 1;
+  E.applyTalk(s, { 0: { private: [{ to: 1, text: 'No attack from me.', truth: '' }] }, 1: { public: 'Hello', publicTruth: 'lie' }, 2: { private: [{ to: 1, text: 'Leave b or I take it.', truth: 'honest' }] } });
+  const ev = E.applyOrders(s, { 0: [{ from: a, to: b, troops: 9 }], 2: [{ from: c, to: b, troops: 1 }] });
+  const byFrom = f => s.messages.find(m => m.from === f);
+  check('lies: unlabeled whisper then attack, and a self-labeled lie, count; an honest warning carried out does not',
+    ev.some(e => e.type === 'twoFaced' && e.pid === 0) && E.isLie(byFrom(0)) && E.isLie(byFrom(1)) && byFrom(2).struck && !E.isLie(byFrom(2)) && E.liesOf(s, 0) === 1 && E.liesOf(s, 2) === 0);
 }
 
 // ── prompts
@@ -322,9 +335,31 @@ check('start: capitals hold 6 soldiers behind a level 1 fort, every ruler has 5 
   check('chronicle snapshots the map before and after each round', s.chronicle.every((c, i) => c.before && c.after && (i === 0 || JSON.stringify(c.before.own) === JSON.stringify(s.chronicle[i - 1].after.own))) && JSON.stringify(s.chronicle[s.chronicle.length - 1].after.own) === JSON.stringify(s.own));
   const km = E.keyMoments(s);
   check('key moments: one per round, in order, ending with the victory', km.length >= 1 && km.every((m, i) => i === 0 || m.round >= km[i - 1].round) && km[km.length - 1].kind === 'victory' && km.every(m => m.title && m.tids.length) && new Set(km.map(m => m.round)).size === km.length);
+  const labeled = s.messages.filter(m => m.truth).length, botLies = s.messages.filter(m => m.truth === 'lie').length;
+  check('bots label their own messages, and some of those are lies', labeled > 5 && botLies >= 1, `${labeled} labeled, ${botLies} lies`);
   const rel = E.relations(s);
   const sentPairs = s.messages.filter(m => m.to >= 0).length;
   check('relations cover every pair and count every private message', rel.length === 3 && rel.reduce((x, r) => x + r.whispers[0] + r.whispers[1], 0) === sentPairs);
+}
+
+{
+  // bots must reach the ruler they mean: a whisper never names its own recipient, and the bot's
+  // talk resolves to the same seats it picked internally (0-based ids vs 1-based seat refs)
+  let dms = 0, selfNamed = 0;
+  for (const seed of [3, 8, 21]) {
+    const s = playBots(seed, 5);
+    for (const m of s.messages) if (m.to >= 0) { dms++; if (m.text.includes(s.players[m.to].name)) selfNamed++; }
+  }
+  check('bot whispers reach the ruler they are written for', dms > 20 && selfNamed === 0, `${selfNamed} of ${dms} name their own recipient`);
+  const s = E.createGame({ seed: 4, players: bots(4) });
+  E.beginRound(s);
+  let ok = true;
+  for (const p of s.players) {
+    const raw = E.mockTalk(s, p.id), t = E.validateTalk(s, p.id, raw);
+    if (t.private.length !== raw.private.length || t.ally.length !== raw.ally.length) ok = false;
+    if (t.private.some(m => m.to === p.id) || t.ally.includes(p.id)) ok = false;
+  }
+  check('bot talk survives validation intact', ok);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

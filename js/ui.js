@@ -1813,12 +1813,15 @@
   }
 
   function init() {
+    const phoneMq = matchMedia('(max-width: 900px)'), sideEl = $('.side.right');
     App.mv = new MapView($('#map'), {
       theme: initialTheme(),
       onThemeReady: () => syncLegend(),
       now: () => Clock.t,
       bubbleLayer: $('#bubbles'),
       interactive: true,
+      // on a phone the transcript sheet covers the whole map: no point drawing it until the sheet closes
+      isCovered: () => phoneMq.matches && sideEl.classList.contains('open'),
       pad: innerWidth <= 900 ? { t: 16, r: 10, b: 12, l: 10 } : { t: 58, r: 26, b: 190, l: 26 },
       onHover, onHoverMove: (t, x, y) => moveTip(x, y),
       onClick: onMapClick,

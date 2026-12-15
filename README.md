@@ -43,6 +43,8 @@ The screen is built to be watched like TV, phone first, and shows only what tell
 - **The camera follows the action.** Battles zoom in before the blow lands, and the scoreboard counts glory up one battle at a time so it never spoils the round.
 - **Everything else is one tap away.** The chat button opens the full transcript (with a Lies filter) and the rulers: who is fighting, allied with and lying to whom, plus the map key. The game pauses while it's open.
 
+**Smooth on phones.** The map is drawn for a phone's budget: the landscape, the rulers' colors and the borders are painted once and only repainted where land changes hands, towns and soldiers are stamped from pre-drawn sprites, and the frame rate drops to 30 while nothing but the surf and the banners move. Nothing behind the panels is blurred on a phone, and the map stops drawing while the transcript covers it.
+
 When you play yourself, the map adds neutral militia and fort levels (one turret per level), since you need them to plan attacks. Hover or tap a territory for the exact numbers.
 
 On a desktop the same beats play over the map, with the rulers on the left and the transcript on the right.
@@ -90,7 +92,7 @@ node test/terrain.test.mjs   # landscape and map-theme tests
 | Path | What it is |
 |---|---|
 | `js/engine.js` | Pure, deterministic rules: island generation (relaxed Voronoi cells with shared wiggly borders), the gold economy, combat, alliances, the bot AI and its spending doctrines, prompts, parsing and validation, plus the per-round match record, key moments, rivalries and the analyst prompt. No DOM, no network. |
-| `js/render.js` | Canvas map core: the zooming camera that follows the action, cached terrain layers, territory wipes, selection, effect timing and speech bubbles. Everything it draws is delegated to the active map theme. |
+| `js/render.js` | Canvas map core: the zooming camera that follows the action, the cached ground (terrain, owner colors and borders composed once per change of hands), territory wipes, selection, effect timing, frame pacing and speech bubbles. Everything it draws is delegated to the active map theme. |
 | `js/terrain.js` | Pure, deterministic landscape generated from the map: height and biomes, forests, hills and peaks, lakes, rivers that run to the sea, roads between towns, farmland, ships. No DOM. |
 | `js/themes/` | Map styles. `index.js` is the theme registry and shared drawing helpers; `classic.js`, `medieval.js` and `parchment.js` are the built-in styles. |
 | `js/ui.js` | Match flow and the beat-by-beat broadcast (a pausable game clock drives every animation and reading time), scoreboard, war-room transcript and lies filter, rulers panel, human play, setup, victory screen, post-game analysis and replay. |
@@ -129,11 +131,13 @@ A theme decides how everything on the map looks; the camera, animation timing an
 |---|---|
 | `buildBase(g, v)`, `buildTop(g, v)` | Static layers, cached until the map or view size changes: sea and ground under the ruler colors, then scenery above them (trees, mountains). `v.terrain` has the generated landscape. |
 | `drawWater(ctx, v)` | Animated water each frame (foam, ships). |
-| `paintOwner(ctx, v, i, p)`, `paintOwnerOver(...)` | Tinting territory `i` in ruler `p`'s color, under and over the scenery layer. |
-| `drawBorders(ctx, v)` | Borders between territories and realms. |
+| `paintOwner(ctx, v, i, p)`, `paintOwnerOver(...)` | Tinting territory `i` in ruler `p`'s color, under and over the scenery layer. Cached with the ground until land changes hands, so no animation here. |
+| `drawBorders(ctx, v)` | Borders between territories and realms. Cached like the owner colors. |
 | `drawSite(ctx, v, site)`, `drawLabel(ctx, v, site)` | A territory's town or castle, army, gold mine and crown, and its name. |
 | `drawArrow`, `drawAlliance`, `drawLetter`, `drawThinking` | Planned and live attacks, alliance links, private messages in flight, and rulers who are still thinking. |
 | `fx.march`, `fx.burst`, `fx.float`, `fx.ring`, `fx.env` | Marching armies, battles, floating score text, pulses, letters. |
 | `legendIcon(ctx, kind, size)` | The map-key icons (`army`, `capital`, `mine`, `alliance`, `militia`, `fort`). |
+
+**Keep it fast on phones.** Hooks that run every frame should not redraw detailed pictures path by path: stamp them with `MapThemes.util.stamp(ctx, key, box, draw)`, which draws once into a bitmap and copies it afterwards (Medieval stamps its towns, soldiers, coins and crowns this way). If your theme extends Medieval and redraws `figure()` or `drawTown()`, give the box around your drawing at `u = 1` as `figureBox` or `townBox` (`[x, y, w, h]`), or it is drawn directly every frame.
 
 To call the parent's version of a hook, name the parent explicitly (`MapThemes.get('medieval').drawSite.call(this, ...)`), not through `this`, because your theme may itself be extended. `js/themes/index.js` documents the view API themes draw with (`v.toScreen`, `v.at` for upright sprites when the map is rotated on phones, `v.lightDir`, colors and more), plus helpers in `MapThemes.util`. If a theme throws while drawing, the map logs the error and falls back to Classic, so a broken theme can't break a match.

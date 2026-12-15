@@ -270,7 +270,8 @@ svg { width: 16px; height: 16px; flex: none; }
 
 /* ───────── home ───────── */
 .home { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; background: radial-gradient(ellipse at center, rgba(6, 12, 26, 0.55), rgba(6, 12, 26, 0.88)); backdrop-filter: blur(3px); transition: opacity .45s; padding: 20px; overflow-y: auto; }
-.home.gone { opacity: 0; pointer-events: none; }
+/* once faded out, the overlay (and its blur over the moving map) is gone for real, not just transparent */
+.home.gone { opacity: 0; pointer-events: none; visibility: hidden; backdrop-filter: none; -webkit-backdrop-filter: none; transition: opacity .45s, visibility 0s .45s; }
 .home-card { max-width: 760px; text-align: center; }
 .home-kicker { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px; background: rgba(255, 201, 77, 0.12); border: 1px solid rgba(255, 201, 77, 0.3); color: var(--gold); font-weight: 700; font-size: 12.5px; letter-spacing: .04em; }
 .home-kicker svg { width: 13px; height: 13px; }
@@ -764,6 +765,15 @@ body.fair .chips .f-lies { display: none; }
   .llm-pick { grid-template-columns: 1fr; }
   .modal { padding: 20px 16px; }
   #toasts { left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); }
+
+  /* Phones: no frosted glass. A blur over the map is recomputed every frame the map moves, which is every frame;
+     the panels get a more solid background instead. */
+  .home, .now-card, .banner .b-card, .rp-card, .orders-bar, .modal-back, .legend { backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .home { background: radial-gradient(ellipse at center, rgba(6, 12, 26, 0.7), rgba(6, 12, 26, 0.92)); }
+  .banner .b-card { background: rgba(8, 12, 24, 0.94); }
+  .rp-card { background: rgba(8, 12, 24, 0.95); }
+  .orders-bar { background: rgba(8, 12, 24, 0.96); }
+  .modal-back { background: rgba(4, 8, 18, 0.85); }
 }
 
 /* glory: the only score */

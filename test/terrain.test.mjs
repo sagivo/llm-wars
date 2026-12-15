@@ -116,6 +116,17 @@ console.log('map themes');
   check('formations stay countable: ranks of 5 up to 20 soldiers, companies of 5, at most 4 ranks deep', shape.length === 0, shape.slice(0, 6).join(', '));
   const four = F(4), seven = F(7);
   check('a small army stands in one rank; the short rank is at the back', four.rows === 1 && seven.pts.filter(p => p[2] === 0).length === 5 && seven.pts.filter(p => p[2] === 1).length === 2);
+  // towns and soldiers are stamped from a sprite cache, cut to a box that belongs to the drawing it bounds
+  check('medieval and parchment give boxes for their own figures and towns', Array.isArray(med.figureBox) && Array.isArray(med.townBox) && Array.isArray(par.figureBox) && par.figureBox !== med.figureBox && par.townBox === med.townBox);
+  check('a theme that only changes colors keeps its parent\'s sprite boxes', tiny.figureBox === par.figureBox && tiny.townBox === med.townBox);
+  MT.register({ id: 'test-redraw', extends: 'medieval', name: 'Redraw', blurb: 'x', figure() {}, drawTown() { return 0; } });
+  const rd = MT.get('test-redraw');
+  check('a theme that redraws a figure or town without its box draws it directly (no cache cut to the wrong box)', rd.figureBox === null && rd.townBox === null);
+  MT.register({ id: 'test-boxed', extends: 'medieval', name: 'Boxed', blurb: 'x', figure() {}, figureBox: [-1, -2, 3, 4] });
+  check('a theme that redraws a figure with its box is stamped with that box', MT.get('test-boxed').figureBox.join() === '-1,-2,3,4' && MT.get('test-boxed').townBox === med.townBox);
+  let direct = 0; const r = ctx.MapThemes.util.stamp(noop, 'k', [0, 0, 1, 1], () => { direct++; return 7; });
+  check('without a canvas to cache into, a stamp just draws (and passes on what the drawing returns)', direct === 1 && r === 7);
+  check('a formation is worked out once per army size', F(13) === F(13) && F(13).pts.length === 13);
   let loop = false; MT.register({ id: 'loop-a', extends: 'loop-b' }); MT.register({ id: 'loop-b', extends: 'loop-a' });
   try { MT.get('loop-a'); } catch { loop = true; }
   check('an inheritance loop is reported instead of hanging', loop);

@@ -6,6 +6,7 @@
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const icon = id => `<svg><use href="#i-${id}"/></svg>`;
   const E = window.Engine;
+  const B = window.Broadcast;
 
   // ───────────── game clock: pause and speed apply to every wait and animation ─────────────
   const Clock = { t: 0, last: performance.now(), speed: 1, paused: false, waiters: [] };
@@ -19,6 +20,7 @@
       if (due.length) { Clock.waiters = Clock.waiters.filter(w => Clock.t < w.t); due.forEach(w => w.res()); }
     }
     if (Beat.on && Beat.bar) Beat.bar.style.transform = `scaleX(${Math.min(1, (Clock.t - Beat.t0) / Beat.ms)})`;
+    if (!Beat.on && App.deskAt && Clock.t >= App.deskAt) renderIdle();
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
@@ -28,12 +30,11 @@
     return new Promise(res => Clock.waiters.push({ t: Clock.t + ms, res })).then(() => { if (tk !== App.token) throw new Cancel(); });
   }
   function guard(tk) { if (tk !== App.token) throw new Cancel(); }
-  function serial() { let chain = Promise.resolve(); return { push(fn) { chain = chain.then(fn); return chain; }, get done() { return chain; } }; }
 
   // ───────────── the broadcast: one story beat on screen at a time ─────────────
   // Every message, battle and recap is a "beat". It holds the screen long enough to read (by word count and
   // importance), the map frames what it is about, and a tap moves on. Pausing holds it; tapping while paused steps.
-  const Beat = { on: false, t0: 0, ms: 1, waiter: null, seq: 0, bar: null, count: 0 };
+  const Beat = { on: false, t0: 0, ms: 1, waiter: null, seq: 0, bar: null };
   const words = x => (String(x || '').replace(/<[^>]+>/g, ' ').match(/\S+/g) || []).length;
   function readMs(b) {
     if (b.ms) return App.background ? b.ms * 0.35 : b.ms;
@@ -46,12 +47,17 @@
   function linger(ms) {
     const tk = App.token;
     return new Promise(res => { const w = { t: Clock.t + ms, res }; Beat.waiter = w; Clock.waiters.push(w); })
-      .then(() => { Beat.waiter = null; if (tk !== App.token) throw new Cancel(); });
+      .then(() => { guard(tk); Beat.waiter = null; });
   }
-  function skipBeat() { if (Beat.waiter) Beat.waiter.t = Clock.t; }
+  function skipBeat() {
+    if (Replay.on) { $('#replay [data-rp="next"]')?.click(); return; }
+    if (App.deskAt && !Beat.on) { renderIdle(); return; }
+    if (Beat.waiter) Clock.t = Math.max(Clock.t, Beat.waiter.t);
+    else if (Clock.waiters.length) Clock.t = Math.max(Clock.t, Math.min(...Clock.waiters.map(w => w.t)));
+  }
   async function beat(b) {
     const ms = readMs(b), seq = ++Beat.seq;
-    Beat.on = true; Beat.t0 = Clock.t; Beat.ms = ms;
+    Beat.on = true; Beat.t0 = Clock.t; Beat.ms = ms; App.deskAt = 0;
     showBeat(b, ms);
     try { await linger(ms); }
     finally {
@@ -77,15 +83,15 @@
     if (b.kind === 'say') head = `${nwWho(p)}<span class="nw-to">${icon('megaphone')}to all</span>`;
     else if (b.kind === 'dm') head = `${nwWho(p)}<span class="nw-to">${icon('lock')}to</span>${nwWho(q)}`;
     else head = `<span class="nw-kick">${icon(b.icon || 'flag')}${esc(b.kicker || '')}</span>`;
+    if (quote && App.talks[b.pid]?.auto) head += '<span class="t-tag">stand-in</span>';
     const right = st ? `<span class="stamp ${st.cls}">${icon(st.ic)}${st.label}</span>` : b.right ? `<span class="nw-right">${b.right}</span>` : '';
     const body = quote ? `<div class="nw-quote">${esc(b.text)}</div>`
-      : `${b.title ? `<div class="nw-title">${b.title}</div>` : ''}${b.quote ? `<div class="nw-quote sm">${esc(b.quote)}</div>` : ''}${b.rows && b.rows.length ? `<div class="nw-rows${b.cols ? ' cols' : ''}">${b.rows.join('')}</div>` : ''}`;
+      : `${b.title ? `<div class="nw-title">${b.title}</div>` : ''}${b.text ? `<div class="nw-text">${esc(b.text)}</div>` : ''}${b.quote ? `<div class="nw-quote sm">${esc(b.quote)}</div>` : ''}${b.rows && b.rows.length ? `<div class="nw-rows${b.cols ? ' cols' : ''}">${b.rows.join('')}</div>` : ''}`;
     el.innerHTML = `<div class="now-card k-${b.kind || 'event'} imp-${b.imp || 2}${b.tone ? ' tone-' + b.tone : ''}${st ? ' t-' + st.cls : ''}">
       <div class="nw-head">${head}${right}</div>
-      <div class="nw-body">${body}</div>
-      <div class="nw-bar"><i></i></div>${++Beat.count <= 2 ? `<span class="nw-skip">${isPhone() ? 'Tap' : 'Click'} to skip</span>` : ''}</div>`;
+      <div class="nw-body">${body}${b.note ? `<div class="call-note">${pnn(g.players[b.note.pid])} <span>${b.note.label}</span> “${esc(b.note.text)}”</div>` : ''}</div>
+      <div class="nw-bar"><i></i></div></div>`;
     Beat.bar = $('.nw-bar i', el);
-    requestAnimationFrame(() => { const c = $('.now-card', el); if (c) c.classList.add('in'); });
     fitNow(el);
     // the map shows who and where
     App.speaking = new Set([b.pid, b.to, ...(b.pids || [])].filter(x => x != null && x >= 0));
@@ -94,33 +100,68 @@
     if (mv && g) {
       mv.mark(b.marks || [], b.markColor);
       if (b.focus !== undefined) mv.focus(b.focus, b.focusOpts);
-      if (b.spot) mv.spotlight(b.spot.pid, b.spot.to || [], ms);
+      mv.spot = null;
+      if (b.spot && !App.background) mv.spotlight(b.spot.pid, b.spot.to || [], ms);
     }
   }
-  // on phones the card has a fixed height (the map must not jump): shrink long text until it fits
+  // The lower third stays fixed so the island doesn't resize between shots.
   function fitNow(el) {
     const body = $('.nw-body', el);
-    if (!body || !isPhone()) return;
+    if (!body || App.background) return;
     body.style.fontSize = '';
     let fs = parseFloat(getComputedStyle(body).fontSize);
-    for (let i = 0; i < 10 && body.scrollHeight > body.clientHeight + 1 && fs > 10.5; i++) { fs -= 0.75; body.style.fontSize = fs + 'px'; }
+    while (body.scrollHeight > body.clientHeight + 1 && fs > 11.5) { fs -= 0.75; body.style.fontSize = fs + 'px'; }
   }
-  // between beats: what is going on right now (who is still writing, what phase)
+  // Fill real model latency with scouting notes. Never delay a ready play for one.
+  function fromDesk(g) {
+    const cards = [], { tid, due, value } = g.beacon;
+    const town = g.map.terr[tid].name;
+    for (const p of g.players) {
+      if (!p.alive) continue;
+      const plan = App.talks[p.id]?.plan;
+      if (plan) cards.push({ p, title: `${App.talks[p.id].auto ? 'Stand-in ' : ''}plan`, text: `“${plan}”` });
+    }
+    const ids = [...new Set(g.map.terr[tid].adj.map(t => g.own[t]))].filter(id => id >= 0);
+    if (ids.length) cards.push({ title: 'In range', text: `${ids.map(id => g.players[id].name).join(', ')} within one move of ${town}. It pays +${value} in round ${due}.` });
+    const lead = g.players[E.rankings(g)[0]];
+    if (lead.glory > 0) cards.push({ p: lead, title: 'At the top', text: `${E.leadText(g)}. The target is ${g.gloryGoal}.` });
+    for (const p of g.players) {
+      if (!p.alive) continue;
+      const land = E.territoriesOf(g, p.id), mines = land.filter(t => g.map.terr[t].rich).length;
+      const danger = [...new Set(g.map.terr[p.capital].adj.map(t => g.own[t]))].filter(id => id >= 0 && id !== p.id);
+      if (danger.length) cards.push({ p, title: 'Exposed capital', text: `${danger.map(id => g.players[id].name).join(', ')} within striking distance. Only ${g.troops[p.capital]} soldiers at home before orders.` });
+      else if (mines) cards.push({ p, title: 'Income', text: `${mines} gold mine${mines === 1 ? '' : 's'} help fund a budget of ${E.incomeOf(g, p.id)} gold each round.` });
+    }
+    cards.push({ title: 'The Double', text: 'One token per ruler. Call it before orders are revealed to double the Beacon prize. A miss costs the token.' });
+    return cards[App.deskIndex++ % cards.length];
+  }
   function renderIdle() {
     const el = $('#now');
     if (!el || Beat.on) return;
     const g = App.g, st = App.status || {};
+    App.deskAt = 0;
+    if (App.phase === 'battle' && el.querySelector('.now-card:not(.idle)')) return;
     const ids = g ? [...App.thinking].filter(id => g.players[id] && g.players[id].kind !== 'human') : [];
     App.speaking = new Set(); syncChipFocus();
     if (App.mv) { App.mv.clearMarks(); App.mv.allyFocus = App.speaking; }
     if (!st.title && !ids.length) { el.innerHTML = ''; return; }
     const over = App.phase === 'over';
+    if (ids.length && g.beacon && App.humanPid < 0 && !App.background) {
+      const card = fromDesk(g);
+      App.deskAt = Clock.t + Math.max(5000, words(card.text) * 250);
+      el.innerHTML = `<div class="now-card idle in"><div class="nw-head"><span class="nw-kick">${icon('brain')}${card.title}</span><span class="nw-right">${ids.length} ${App.phase === 'orders' ? 'choosing orders' : 'writing'}…</span></div>
+        <div class="nw-body"><div class="desk-line">${card.p ? `${pnn(card.p)} · ` : ''}${esc(card.text)}</div></div></div>`;
+      fitNow(el); return;
+    }
     el.innerHTML = `<div class="now-card idle in"><div class="nw-head"><span class="nw-kick">${icon(st.icon || 'spark')}${esc(st.title || '')}</span></div>
       <div class="nw-body">${ids.length ? `<div class="nw-wait"><span class="nw-avs">${ids.map(id => avi(g.players[id])).join('')}</span><span>${App.phase === 'orders' ? 'choosing orders' : 'writing'}</span><span class="dots"><i></i><i></i><i></i></span></div>` : ''}</div>${over && !App.background ? `<div class="nw-cta"><button class="primary-btn" data-act="debrief">${icon('spark')}<span>Analysis</span></button>${replayMoments().length ? `<button class="ghost-btn" data-act="replay">${icon('play')}<span>Replay key moves</span></button>` : ''}</div>` : ''}</div>`;
   }
-  function syncChipFocus() { $$('#chips .chip').forEach(c => c.classList.toggle('on', App.speaking.has(+c.dataset.pid))); }
+  function syncChipFocus() {
+    $$('.chip, .score-row, .play-note').forEach(c => c.classList.toggle('on', App.speaking.has(+c.dataset.pid) && !(App.review && c.classList.contains('play-note'))));
+  }
 
-  const App = { g: null, mv: null, token: 0, setup: null, usage: {}, human: null, homeOpen: true, thinking: new Set(), speaking: new Set(), fumbled: {}, momKind: 'glory', status: {}, shownAllied: null, shownGlory: null };
+  const App = { g: null, mv: null, token: 0, setup: null, usage: {}, human: null, homeOpen: true, thinking: new Set(), speaking: new Set(), fumbled: {}, momKind: 'glory', status: {}, shownAllied: null, board: null };
+  const visible = () => App.board || App.g;
   window.__app = App; App.clock = Clock; App.beat = Beat; // debug handles
 
   // ───────────── names ─────────────
@@ -159,7 +200,7 @@
   function demoSetup() {
     const order = E.BOT_PERSONAS.slice();
     const seats = [0, 1, 2, 3, 4].map(i => ({ kind: 'bot', persona: order[i] }));
-    return { seats, rounds: 12, size: 'normal' };
+    return { seats, rounds: 8, size: 'normal' };
   }
   function savedSetup() { return LLM.store.get('setup', null); }
 
@@ -186,10 +227,16 @@
     const g = E.createGame({ seed, players, maxRounds: setup.rounds || 12, territories: P * per + (P === 2 ? 6 : 2) });
     App.g = g;
     App.usage = {}; App.fumbled = {}; App.analysis = null; App.lastPlan = {}; App.lastQuote = {}; App.thinking.clear();
-    Beat.on = false; Beat.seq++; Beat.waiter = null; App.status = {}; App.speaking = new Set(); App.shownAllied = null; App.shownGlory = null;
+    Beat.on = false; Beat.seq++; Beat.waiter = null; App.status = {}; App.speaking = new Set(); App.shownAllied = null; App.board = null;
+    App.talks = {}; App.review = null; App.round = 1; App.deskIndex = 0; App.deskAt = 0;
+    document.body.classList.toggle('at-home', App.background);
+    App.mv.opts.overview = App.background;
+    if (App.background) $('#lineup').innerHTML = g.players.map(p => `<span>${crest(p)}${esc(p.name)}</span>`).join('');
     $('#now').innerHTML = '';
-    setFollow(-1); closeSheet(); $('.side.right').classList.remove('composing');
     App.humanPid = g.players.findIndex(p => p.kind === 'human');
+    closeSheet(); $('.side.right').classList.remove('composing');
+    selectTab(App.humanPid >= 0 ? 'feed' : 'tactics');
+    setFilter('all'); setFollow(-1);
     App.human = null;
     App.lastMoves = [];
     App.mv.setGame(g);
@@ -202,7 +249,7 @@
     $('.feed-sub').textContent = App.humanPid >= 0 ? 'Rivals\' private messages and plans stay hidden until the end' : 'You see everything, including private messages';
     $('#composer').hidden = true; $('#orders-bar').hidden = true; $('#picker').hidden = true;
     $('#round-of').textContent = '/ ' + g.maxRounds;
-    $('#share-goal').textContent = `First to ${g.gloryGoal} glory wins`;
+    $('#share-goal').textContent = `First to ${g.gloryGoal} glory`;
     $('#cost').hidden = !g.players.some(p => p.kind === 'llm');
     updateCost();
     setPhase('talk');
@@ -218,8 +265,7 @@
   // ───────────── the match loop ─────────────
   async function runMatch(tk) {
     const g = App.g;
-    await wait(App.background ? 300 : 600);
-    feedSys('flag', `The island of ${g.map.terr.length} territories awaits ${g.players.length} rulers. Land pays gold, gold buys soldiers, forts and weapons. Glory comes only from battle: take a ruler's land +${E.CAPTURE_GLORY}, beat back an attack +${E.HOLD_GLORY}, storm a capital +${E.CAPITAL_GLORY}. First to ${g.gloryGoal} glory wins.`, 'war');
+    feedSys('flag', `First to ${g.gloryGoal} glory. Score at the Beacon or in battle: take a rival's land +${E.CAPTURE_GLORY}, hold off 3+ attackers +${E.HOLD_GLORY}, storm a capital +${E.CAPITAL_GLORY}.`, 'war');
     while (!g.winner) {
       await playRound(tk);
       guard(tk);
@@ -231,73 +277,63 @@
     const g = App.g, mv = App.mv;
     const before = { land: E.landCounts(g), leader: g.round > 1 ? E.rankings(g)[0] : -1 };
     E.beginRound(g);
+    App.round = g.round; App.talks = {}; App.deskIndex = 0;
     setPhase('talk');
     $('#round-label').textContent = 'Round ' + g.round;
     feedRound(g.round);
+    const { tid, due, value } = g.beacon;
+    feedSys('beacon', `${g.map.terr[tid].name} · Occupy the Beacon at the end of round ${due} for +${value} glory. ${due === g.round ? 'Double tokens are live.' : 'No recruiting or fortifying there.'}`, 'war');
     renderPlayers();
-    const left = g.maxRounds - g.round;
-    caption('', '');
-    const roundBanner = banner('round', left === 0 ? 'Final round' : left === 1 ? 'Two rounds left' : `${left + 1} rounds left`, 'Round ' + g.round, '', left <= 2 ? 1500 : 1100);
-    await roundBanner;
-    guard(tk);
-    if (g.round === 1) await beat(roundIntro(g));
-
     // ── TALK ──
-    caption('Talks', '', 'chat');
+    caption('Negotiations', '', 'chat');
     const alive = g.players.filter(p => p.alive);
     const hold = App.humanPid >= 0 && g.players[App.humanPid].alive;
     const talks = {};
-    const q = serial();
-    const arrived = [];
-    await Promise.all(alive.map(p => getTalk(p.id, tk).then(t => {
+    const intro = hold ? Promise.resolve() : beat(roundIntro(g));
+    const writing = alive.map(p => getTalk(p.id, tk).then(t => {
+      guard(tk);
       talks[p.id] = t;
-      if (hold) arrived.push(p.id); else q.push(() => revealTalk(p.id, t, tk));
-    })));
+      if (!hold) publishTalk(p.id, t);
+    }));
+    await Promise.all([intro, ...writing]);
     guard(tk);
+    if (Clock.paused) await wait(1); // provider replies can arrive while the broadcast is paused
+    if (hold) for (const p of alive) publishTalk(p.id, talks[p.id]);
     // Everyone has written, so the diplomacy is settled now and the rulers start on their orders while you read.
     // The map and the panels keep showing the old alliances until each change is revealed.
     App.shownAllied = g.allied.map(r => r.slice());
     mv.view.allied = App.shownAllied;
     const tev = E.applyTalk(g, talks);
     const orders = {}, notes = {};
-    const tq = serial(), early = [];
-    let talkOver = false;
-    // reasoning before orders goes to the transcript, not the screen
-    const showThought = (pid, th) => tq.push(() => feedThought(pid, th, 'orders'));
     const ordersFor = p => getOrders(p.id, tk).then(o => {
+      guard(tk);
       orders[p.id] = o;
       notes[p.id] = { thought: o.thought || '', auto: !!o.auto };
-      if (o.thought && g.players[p.id].kind === 'llm') {
-        if (hold) feedThought(p.id, o.thought, 'orders');
-        else if (talkOver) showThought(p.id, o.thought);
-        else early.push([p.id, o.thought]);
-      }
     });
-    const pending = alive.filter(p => p.kind !== 'human').map(ordersFor);
-    for (const pid of arrived) q.push(() => revealTalk(pid, talks[pid], tk));
-    await q.done;
+    const coverage = async () => {
+      await revealTalk(tev, tk);
+      await revealDiplomacy(tev, tk);
+      App.shownAllied = null; mv.view.allied = undefined;
+      renderPlayers();
+      setPhase('orders');
+      caption('Secret orders', '', 'lock');
+      if (hold) await ordersFor(g.players[App.humanPid]);
+    };
+    await Promise.all([coverage(), ...alive.filter(p => p.kind !== 'human').map(ordersFor)]);
     guard(tk);
-    await revealDiplomacy(tev, tk);
-    App.shownAllied = null; mv.view.allied = undefined;
-    renderPlayers();
-
-    // ── ORDERS ──
-    setPhase('orders');
-    caption('Secret orders', '', 'lock');
-    talkOver = true;
-    for (const [pid, th] of early) showThought(pid, th);
-    pending.push(...alive.filter(p => p.kind === 'human').map(ordersFor));
-    await Promise.all(pending);
-    guard(tk);
-    await tq.done;
-    guard(tk);
+    if (Clock.paused) await wait(1);
+    for (const p of alive) if (p.kind === 'llm' && notes[p.id].thought) feedThought(p.id, notes[p.id].thought, 'orders');
 
     // ── BATTLE ──
     setPhase('battle');
     caption('Battle', '', 'swords');
     mv.planned = [];
+    App.board = B.begin(g, mv.view);
+    App.board.chronicle.at(-1).notes = notes;
     const ev = E.applyOrders(g, orders, notes);
     await animateBattle(ev, tk);
+    guard(tk);
+    App.board = null;
     mv.syncFromState();
     mv.focus(null);
     renderPlayers();
@@ -307,18 +343,35 @@
     guard(tk);
   }
 
-  // the only rule a viewer needs, once
   function roundIntro(g) {
-    return { kind: 'event', imp: 2, icon: 'trophy', kicker: `${g.players.length} rulers, ${g.maxRounds} rounds`, title: `First to <b class="gold">${g.gloryGoal} glory</b> wins`, ms: 2600 };
+    const { tid, due, value } = g.beacon, holder = g.players[g.own[tid]], town = esc(g.map.terr[tid].name);
+    const scoring = g.round === due, final = g.round === g.maxRounds;
+    const contenders = [...new Set(g.map.terr[tid].adj.map(n => g.own[n]).filter(id => id >= 0 && id !== g.own[tid]))];
+    const reach = [holder, ...contenders.map(id => g.players[id])].filter(Boolean);
+    const matchPoint = scoring && reach.find(p => p.glory + value * (p.double ? 2 : 1) >= g.gloryGoal);
+    if (matchPoint) {
+      const double = matchPoint.glory + value < g.gloryGoal;
+      return { kind: 'event', icon: 'trophy', tone: 'gold', kicker: `Round ${g.round} · Match point`,
+        title: `${pnn(matchPoint)} can reach ${g.gloryGoal} at ${town}`,
+        text: `${double ? 'A Double' : 'The Beacon'} is worth +${double ? value * 2 : value}. They still need a clear lead at the bell.`,
+        marks: [tid], pids: [matchPoint.id], focus: null, ms: 3800 };
+    }
+    const kicker = g.round === 1 ? `First to ${g.gloryGoal} glory` : final ? 'Final round' : `Round ${g.round} · ${scoring ? 'Scoring round' : 'New Beacon'}`;
+    const title = holder ? `${pnn(holder)} controls ${town}` : `The race for ${town}`;
+    const text = scoring ? `Hold it for +${value} glory now. ${reach.some(p => p.double) ? `A Double is worth +${2 * value} or nothing.` : 'The prize goes to the last force standing here.'}`
+      : g.round === 1 ? `Hold the diamond at the end of round ${due} for +${value} glory. No building there.`
+      : contenders.length ? `${contenders.map(id => g.players[id].name).join(', ')} within one move. +${value} glory next round.` : `Move into position for +${value} glory next round.`;
+    return { kind: 'event', icon: 'beacon', tone: 'surf', kicker, title, text, marks: [tid], markColor: '#60f0df', focus: null, ms: g.round === 1 ? 4100 : 2900 };
   }
   // after a round: only a change at the top, or someone about to win, is worth a moment
   function roundRecap(g, before) {
     const order = E.rankings(g).filter(id => g.players[id].alive);
     if (!order.length) return null;
     const lead = g.players[order[0]], toGo = g.gloryGoal - lead.glory;
-    const base = { kind: 'event', imp: 2, icon: 'trophy', marks: [lead.capital], pids: [lead.id], ms: 2600 };
+    const base = { kind: 'event', imp: 2, icon: 'trophy', marks: [lead.capital], pids: [lead.id], ms: 2900 };
+    if (toGo <= 0) return { ...base, kicker: 'Tied at the top', title: `Level on ${lead.glory} glory`, text: 'Nobody has a clear lead. Play continues.' };
     if (before.leader >= 0 && before.leader !== lead.id && lead.glory > 0) return Object.assign(base, { tone: 'gold', kicker: 'New leader', title: `${pnn(lead)} takes the lead`, right: toGo > 0 ? `${toGo} to win` : '' });
-    if (toGo > 0 && toGo <= 3) return Object.assign(base, { kicker: 'Almost there', title: `${pnn(lead)} needs ${toGo} more glory` });
+    if (toGo <= 3) return Object.assign(base, { kicker: 'Almost there', title: `${pnn(lead)} needs ${toGo} more glory` });
     return null;
   }
 
@@ -326,7 +379,7 @@
   function usageOf(pid) { return App.usage[pid] || (App.usage[pid] = { calls: 0, fails: 0, inTok: 0, outTok: 0, cost: 0, ms: 0 }); }
   function setThinking(pid, on) {
     if (on) App.thinking.add(pid); else App.thinking.delete(pid);
-    App.mv.setThinking(pid, on);
+    if (!App.background) App.mv.setThinking(pid, on);
     renderTyping();
     renderPlayers();
   }
@@ -390,36 +443,30 @@
       if (phase === 'orders') fb.thought = '';
       return fb;
     } finally {
-      setThinking(pid, false);
+      if (tk === App.token) setThinking(pid, false);
     }
   }
 
   // ───────────── reveals ─────────────
-  async function revealTalk(pid, t, tk) {
-    const g = App.g, mv = App.mv, p = g.players[pid];
-    const fair = App.humanPid >= 0;
+  function publishTalk(pid, t) {
+    App.talks[pid] = t;
     const showPlan = !!t.plan && t.plan !== App.lastPlan[pid];
     if (showPlan) App.lastPlan[pid] = t.plan;
     feedTurn(pid, t, showPlan);
     if (t.public) App.lastQuote[pid] = t.public;
-    renderPlayers();
-    // with a human at the table, rivals' whispers, labels and plans stay hidden until the end
-    const label = tr => (fair && pid !== App.humanPid ? '' : tr || '');
-    const beats = [];
-    if (t.public) beats.push({ kind: 'say', pid, text: t.public, truth: label(t.publicTruth), imp: t.publicTruth === 'lie' && !fair ? 2 : 1, spot: { pid } });
-    for (const m of t.private) {
-      if (isSecret(pid, m.to)) continue;
-      beats.push({ kind: 'dm', pid, to: m.to, text: m.text, truth: label(m.truth), imp: label(m.truth) === 'lie' ? 3 : 2, spot: { pid, to: [m.to] } });
-    }
-    // the editor's cut: at most two moments per ruler per round, lies first, then bluffs, then the speech.
-    // Everything still goes to the transcript.
-    const rank = b => (b.truth === 'lie' ? 4 : b.truth === 'bluff' ? 3 : b.kind === 'say' ? 2 : 1);
-    const keep = new Set(beats.map((b, i) => ({ b, i })).sort((x, y) => rank(y.b) - rank(x.b) || x.i - y.i).slice(0, 2).map(x => x.b));
-    for (const b of beats.filter(x => keep.has(x))) {
-      if (b.kind === 'dm') setTimeout(() => mv.envelope(p.capital, g.players[b.to].capital, p.color, 950, true), 250 / Clock.speed);
-      await beat(b);
-      guard(tk);
-    }
+    renderTactics();
+  }
+  // One quote across the whole table. Prefer a lie, the objective or a ruler the viewer follows.
+  async function revealTalk(tev, tk) {
+    const g = App.g, fair = App.humanPid >= 0, town = g.map.terr[g.beacon.tid].name;
+    const interest = m => (m.pid === App.follow ? 12 : 0) + (!fair && m.truth === 'lie' ? 8 : !fair && m.truth === 'bluff' ? 4 : 0)
+      + (m.text.includes(town) || /beacon/i.test(m.text) ? 5 : 0) + (m.to === App.humanPid ? 4 : 0) + (m.to >= 0 ? 1 : 0);
+    const [m] = tev.filter(e => e.type === 'say' || (e.type === 'whisper' && !isSecret(e.pid, e.to))).sort((a, b) => interest(b) - interest(a));
+    if (!m || (!interest(m) && !fair)) return;
+    const { pid, to, text } = m;
+    if (to >= 0) App.mv.envelope(g.players[pid].capital, g.players[to].capital, g.players[pid].color, 950, true);
+    await beat({ kind: to >= 0 ? 'dm' : 'say', pid, to, text, truth: fair ? '' : m.truth, imp: 1, spot: { pid, to: to >= 0 ? [to] : [] } });
+    guard(tk);
   }
   async function revealDiplomacy(tev, tk) {
     const g = App.g, mv = App.mv;
@@ -462,41 +509,44 @@
   }
 
   async function animateBattle(ev, tk) {
-    const g = App.g, mv = App.mv;
+    const g = App.board, mv = App.mv;
     const spends = ev.filter(e => e.type === 'spend');
-    // the scoreboard counts glory up battle by battle instead of jumping to the end of the round
-    const gained = new Map();
-    for (const e of ev) {
-      if (e.type !== 'battle' || !e.glory) continue;
-      const gp = e.captured ? e.winner : e.defender;
-      if (gp >= 0) gained.set(gp, (gained.get(gp) || 0) + e.glory);
-    }
-    App.shownGlory = new Map(g.players.map(p => [p.id, p.glory - (gained.get(p.id) || 0)]));
-    renderPlayers();
     for (const e of spends) {
+      B.reveal(g, e);
       for (const [t, n] of e.recruits) mv.setTroops(t, mv.view.troops[t] + n);
       for (const [t, l] of e.forts) mv.setFort(t, l);
     }
     if (spends.length) feedSpending(spends);
+    for (const e of ev.filter(x => x.type === 'double')) {
+      B.reveal(g, e);
+      feedEv('ally', 'beacon', `${pn(g.players[e.pid])} risks a Double at ${esc(g.map.terr[e.tid].name)}`, 'war');
+    }
     const march = ev.find(e => e.type === 'march');
-    const moves = march ? march.moves : [];
+    B.reveal(g, march);
+    const moves = march.moves;
     App.lastMoves = moves;
-    moves.forEach((m, i) => setTimeout(() => mv.arrow(m, g.players[m.pid].color, 450), i * 60 / Clock.speed));
-    const onRulers = moves.filter(m => m.attack && m.target >= 0);
-    const victims = new Set(onRulers.map(m => m.target));
-    // a quiet round just shows the arrows; attacks get a short sting
-    if (onRulers.length) await beat({
-      kind: 'event', imp: 1, icon: 'swords', kicker: 'Orders revealed',
-      title: `${onRulers.length} attack${onRulers.length === 1 ? '' : 's'}${victims.size === 1 ? ` on ${pnn(g.players[[...victims][0]])}` : ''}`,
-      focus: null, ms: 2200,
-    });
-    else await wait(moves.length ? 1300 : 400);
+    renderPlayers();
+    const current = g.chronicle.at(-1);
+    const play = B.matchup(g, current, App.follow);
+    if (play) {
+      const focus = [play.t, ...play.incoming.map(m => m.from)];
+      for (const m of play.incoming) mv.arrow(m, g.players[m.pid].color, 550);
+      const pid = play.featured, decision = current.notes[pid];
+      const useCall = decision?.thought && !decision.auto && g.players[pid].kind === 'llm';
+      const quote = useCall ? decision.thought : current.plans[pid];
+      const note = liesShown() && quote && { pid, label: useCall ? 'decision' : current.talkStandIn.includes(pid) ? 'stand-in plan' : 'plan',
+        text: quote.length > 120 ? quote.slice(0, 119).replace(/\s+\S*$/, '') + '…' : quote };
+      const detail = !note || play.t === g.beacon.tid && current.events.some(e => e.type === 'double') ? play.detail : '';
+      await beat({ kind: 'event', icon: 'brain', kicker: play.label, title: esc(play.title), text: detail, note,
+        focus, marks: [play.t], pids: play.ids, ms: Math.min(7600, 2100 + (words(detail) + words(note?.text)) * 205) });
+    } else await beat({ kind: 'event', icon: 'tower', kicker: 'Orders revealed', title: 'Everyone holds position', ms: 1600 });
     guard(tk);
 
     // lies and betrayals are exposed before the armies land
     const pairs = new Map();
     for (const e of ev) {
       if (e.type !== 'betrayal' && e.type !== 'twoFaced') continue;
+      B.reveal(g, e);
       const k = e.pid + ':' + e.victim;
       const x = pairs.get(k) || { pid: e.pid, victim: e.victim, msgIds: [] };
       if (e.type === 'betrayal') { x.betrayal = true; x.tid = e.tid; } else x.msgIds = e.msgIds;
@@ -506,13 +556,12 @@
       const a = g.players[x.pid], b = g.players[x.victim];
       if (x.msgIds.length) stampMessages(x);
       const msgs = x.msgIds.map(id => g.messages[id]);
-      const lie = msgs.find(m => E.isLie(m));
+      const lie = liesShown() && msgs.find(m => E.isLie(m));
       const tid = x.tid != null ? x.tid : (moves.find(m => m.pid === x.pid && m.target === x.victim) || {}).to;
       if (x.betrayal) feedBig('betrayal', 'dagger', 'Betrayal', `${pn(a)} ${vb(a, 'attacks')} ${vb(a, 'its')} own ally ${pn(b)} at ${esc(g.map.terr[tid].name)}`);
       else if (lie) feedBig('betrayal caught', 'mask', 'Caught lying', `${pn(a)} told ${pn(b)} “${esc(lie.text)}”, then ${vb(a, 'attacks')} ${pn(b)} at ${esc(g.map.terr[tid].name)}`);
       if (!x.betrayal && !lie) continue; // a warning carried out is honest
-      const fair = App.humanPid >= 0 && x.pid !== App.humanPid && x.victim !== App.humanPid;
-      const said = lie && !fair ? lie : null;
+      const said = lie || null;
       mv.shakeIt(x.betrayal ? 10 : 6); mv.ring(tid, '#FF5A66');
       await beat({
         kind: 'event', imp: 3, tone: 'red', icon: x.betrayal ? 'dagger' : 'mask', kicker: x.betrayal ? 'Betrayal' : 'Caught lying',
@@ -522,15 +571,18 @@
       renderPlayers();
       guard(tk);
     }
-    mv.focus(null);
+    mv.focus(null); mv.clearArrows(); mv.clearMarks();
     if (moves.length) {
       for (const m of moves) {
+        mv.arrow(m, g.players[m.pid].color, 380);
         mv.march(m, g.players[m.pid].color, 1100);
         mv.setTroops(m.from, mv.view.troops[m.from] - m.troops);
       }
       await wait(1150);
+      mv.clearArrows();
     }
     for (const e of ev.filter(x => x.type === 'clash')) {
+      B.reveal(g, e); renderTactics();
       const a = g.players[e.a.pid], b = g.players[e.b.pid];
       const c = mv.curve(e.a.from, e.a.to, 0);
       const [x, y] = mv.curvePt(c, 0.5);
@@ -539,7 +591,7 @@
         ? `${pn(a)} <span class="vs">(${powHtml(e.a)})</span> and ${pn(b)} <span class="vs">(${powHtml(e.b)})</span> meet on the border and wipe each other out`
         : `${pn(a)} <span class="vs">(${powHtml(e.a)})</span> and ${pn(b)} <span class="vs">(${powHtml(e.b)})</span> clash on the border. ${pn(g.players[e.winner])} pushes on with ${e.left}`, 'war');
       await beat({
-        kind: 'event', imp: 2, icon: 'swords', kicker: 'Border clash', title: `${pnn(a)} and ${pnn(b)} collide`,
+        kind: 'event', imp: 2, icon: 'swords', kicker: 'Border clash', title: e.winner < 0 ? 'Neither side gets through' : `${pnn(g.players[e.winner])} breaks through with ${e.left}`,
         rows: [tape([e.a, e.b])], marks: [e.a.from, e.a.to], focus: [e.a.from, e.a.to], pids: [a.id, b.id],
       });
       guard(tk);
@@ -547,10 +599,11 @@
     // reinforcements land quietly
     for (const e of ev.filter(x => x.type === 'reinforce')) mv.setTroops(e.tid, e.total);
     const battles = ev.filter(x => x.type === 'battle');
-    const neutral = battles.filter(b => b.defender < 0);
-    const rest = battles.filter(b => b.defender >= 0).sort((a, b) => (a.capital - b.capital) || (a.captured - b.captured));
+    const neutral = battles.filter(b => b.defender < 0 && b.tid !== g.beacon.tid && b.forces.length === 2);
+    const rest = battles.filter(b => !neutral.includes(b)).sort((a, b) => (a.capital - b.capital) || ((a.tid === g.beacon.tid) - (b.tid === g.beacon.tid)) || (a.captured - b.captured));
     if (neutral.length) {
-      for (const e of neutral) showBattle(e, moves, true);
+      for (const e of neutral) showBattle(e, moves);
+      renderPlayers();
       const claimed = neutral.filter(e => e.captured);
       const by = new Map();
       claimed.forEach(e => { if (!by.has(e.winner)) by.set(e.winner, []); by.get(e.winner).push(g.map.terr[e.tid].name); });
@@ -560,10 +613,10 @@
     }
     for (const e of rest) { await battleBeat(e, moves); guard(tk); }
     mv.clearArrows();
-    App.shownGlory = null;
     renderPlayers();
     mv.focus(null);
     for (const e of ev.filter(x => x.type === 'relocated')) {
+      B.reveal(g, e);
       const p = g.players[e.pid], to = g.map.terr[e.to], from = g.map.terr[e.from];
       mv.burst(e.to, p.color, true);
       feedBig('fall', 'crown', 'Court on the move', `${pn(p)} ${vb(p, 'loses')} <b>${esc(from.name)}</b> but ${vb(p, 'stormed')} <b>${esc(to.name)}</b> the same round: the court moves there and the war goes on.`);
@@ -572,15 +625,36 @@
       guard(tk);
     }
     for (const e of ev.filter(x => x.type === 'eliminated')) {
+      B.reveal(g, e);
       const v = g.players[e.pid], h = e.heir >= 0 ? g.players[e.heir] : null;
       const capC = g.map.terr[v.capital].c;
       mv.burst(v.capital, h ? h.color : '#ddd', true);
-      e.tids.forEach((t, i) => setTimeout(() => mv.setOwner(t, e.heir, capC), (150 + i * 90) / Clock.speed));
+      for (const t of e.tids) mv.setOwner(t, e.heir, capC);
       const rest2 = e.tids.length ? `absorbs ${e.tids.length} more territor${e.tids.length === 1 ? 'y' : 'ies'}` : 'takes the last stronghold';
       feedBig('fall', 'skull', 'Capital falls', h ? `${pn(v)} ${vb(v, 'is out')}. ${pn(h)} ${vb(h, rest2.split(' ')[0])} ${rest2.split(' ').slice(1).join(' ')}${e.loot ? ` and loots ${e.loot} gold` : ''}.` : `${pn(v)} ${vb(v, 'is out')}. Its lands fall to rebels.`);
       renderPlayers();
       await beat({ kind: 'event', imp: 3, tone: 'red', icon: 'skull', kicker: 'Eliminated', title: `${pnn(v)} is out`, right: h ? `by ${pnn(h)}` : '', marks: [v.capital], pids: [v.id, e.heir], ms: 3000 });
       guard(tk);
+    }
+    const bell = ev.find(e => e.type === 'beacon');
+    if (bell) {
+      const { tid, pid, glory, doubles } = bell;
+      const previous = E.rankings(g)[0];
+      B.reveal(g, bell); renderPlayers();
+      const lost = doubles.filter(id => id !== pid).map(id => g.players[id].name);
+      const town = g.map.terr[tid].name;
+      const title = pid < 0 ? `No score at ${esc(town)}` : `${pnn(g.players[pid])} scores <b class="gold">+${glory} glory</b>`;
+      const lead = E.leadOf(g), margin = pid < 0 ? 0 : g.players[lead.leader].glory - g.players[pid].glory;
+      const impact = pid < 0 ? 'No ruler has soldiers left on the Beacon.'
+        : lead.leader !== pid ? (margin ? `Now ${margin} behind ${g.players[lead.leader].name}.` : `Level with ${g.players[lead.leader].name} on glory.`)
+        : previous !== pid ? `That puts ${g.players[pid].name} ahead of ${g.players[previous].name}.`
+        : lead.second >= 0 ? `They lead ${g.players[lead.second].name} by ${g.players[pid].glory - g.players[lead.second].glory} glory.`
+        : `They hold ${town} at the bell.`;
+      const detail = lost.length ? `${impact} Double lost: ${lost.join(', ')}.` : impact;
+      mv.ring(tid, '#60f0df'); mv.floater(tid, glory ? `+${glory} GLORY` : 'NO SCORE', '#60f0df');
+      feedBig('beacon', 'beacon', 'Beacon score', `${pid >= 0 ? `${pn(g.players[pid])} +${glory} at ${esc(town)}` : title}. ${esc(detail)}`);
+      await beat({ kind: 'event', tone: 'surf', icon: 'beacon', kicker: doubles.includes(pid) ? 'Double lands' : 'Beacon score',
+        title, text: detail, focus: [tid], marks: [tid], markColor: '#60f0df', pids: [pid, ...doubles], ms: 3100 });
     }
     mv.clearArrows();
     guard(tk);
@@ -612,13 +686,14 @@
     const g = App.g, max = Math.max(1, ...forces.map(f => f.pow));
     return `<div class="tape">${forces.map(f => {
       const p = f.pid >= 0 ? g.players[f.pid] : null;
-      return `<div class="tp" style="--c:${p ? p.color : '#C9B98F'}"><span class="tp-n">${p ? esc(p.name) : 'Locals'}</span><span class="tp-bar"><i style="width:${Math.max(4, f.pow / max * 100)}%"></i></span><span class="tp-v">${f.pow}</span></div>`;
+      return `<div class="tp" style="--c:${p ? p.color : '#C9B98F'}"><span class="tp-n">${p ? esc(p.name) : 'Locals'}</span><span class="tp-bar"><i style="width:${f.pow / max * 100}%"></i></span><span class="tp-v"><small>${f.troops} × ${f.str}</small>${f.pow}</span></div>`;
     }).join('')}</div>`;
   }
 
   // a battle on the map: the blow lands and the land changes hands (the feed and the beat tell the story)
-  function showBattle(e, moves, quick) {
-    const g = App.g, mv = App.mv;
+  function showBattle(e, moves) {
+    const g = App.board, mv = App.mv;
+    B.reveal(g, e);
     const t = e.tid, T = g.map.terr[t];
     const win = e.winner >= 0 ? g.players[e.winner] : null;
     mv.burst(t, win ? win.color : '#e6d9bc', e.capital && e.captured);
@@ -630,24 +705,27 @@
     mv.setTroops(t, e.left, true);
   }
   async function battleBeat(e, moves) {
-    const g = App.g, mv = App.mv, T = g.map.terr[e.tid];
+    const g = App.board, mv = App.mv, T = g.map.terr[e.tid];
     const win = e.winner >= 0 ? g.players[e.winner] : null, def = e.defender >= 0 ? g.players[e.defender] : null;
     const srcs = moves.filter(m => m.to === e.tid).map(m => m.from);
     // the camera moves in first, then the blow lands
     mv.focus([e.tid, ...srcs], { maxZ: 2.1 }); mv.mark([e.tid]);
+    for (const m of moves.filter(m => m.to === e.tid)) mv.arrow(m, g.players[m.pid].color, 320);
     await wait(500);
-    showBattle(e, moves, false);
+    mv.clearArrows();
+    showBattle(e, moves);
     const vs = e.forces.map(f => `${f.pid >= 0 ? pn(g.players[f.pid]) : 'neutral'} ${powHtml(f)}${f.def && e.fort ? `<small> fort ${e.fort}</small>` : ''}`).join(' vs ');
     const gl = e.glory ? ` <span class="glory-chip">${icon('trophy')}+${e.glory} glory</span>` : '';
     if (e.captured) feedEv('capture', e.capital ? 'crown' : 'flag', `${pn(win)} ${vb(win, e.capital ? 'storms the capital' : 'captures')} <b>${esc(T.name)}</b> from ${def ? pn(def) : 'neutral'} <span class="vs">(${vs})</span>${gl}`, 'war');
     else feedEv('hold', 'swords', `${def ? pn(def) : 'Neutral'} ${vb(def, 'holds')} <b>${esc(T.name)}</b> <span class="vs">(${vs})</span>${gl}`, 'war');
-    const gainer = e.captured ? win : def;
-    if (e.glory && gainer && App.shownGlory) { App.shownGlory.set(gainer.id, App.shownGlory.get(gainer.id) + e.glory); renderPlayers(); }
+    renderPlayers();
+    if (e.glory) mv.floater(e.tid, `+${e.glory} GLORY`, '#FFD66B');
     await beat({
       kind: 'event', imp: e.capital && e.captured ? 3 : e.captured || e.glory ? 2 : 1, tone: e.capital && e.captured ? 'gold' : '',
       icon: e.capital && e.captured ? 'crown' : e.captured ? 'flag' : 'tower',
-      kicker: e.capital && e.captured ? 'Capital stormed' : 'Battle',
-      title: e.captured ? `${pnn(win)} ${e.capital ? 'storms' : 'takes'} ${esc(T.name)}` : `${pnn(def)} holds ${esc(T.name)}`,
+      kicker: e.capital && e.captured ? 'Capital stormed' : e.tid === g.beacon.tid ? 'Beacon battle' : 'Battle',
+      title: e.captured ? `${pnn(win)} ${e.capital ? 'storms' : 'takes'} ${esc(T.name)}` : `${def ? pnn(def) : 'Militia'} holds ${esc(T.name)}`,
+      text: B.turningPoint(e), ms: e.capital || e.tid === g.beacon.tid || e.forces.length > 2 ? 3900 : e.forces[1].pow ? 3200 : 1800,
       rows: [tape(e.forces)], right: e.glory ? `<span class="glory-chip">${icon('trophy')}+${e.glory}</span>` : '', marks: [e.tid], focus: [e.tid, ...srcs], focusOpts: { maxZ: 2.1 }, pids: e.forces.map(f => f.pid),
     });
   }
@@ -769,7 +847,7 @@
 
   // ── momentum: a line per ruler per round. Glory (against the goal), army size, or gold income ──
   const MOM = {
-    glory: { label: 'Glory', sub: 'glory won in battle after each round', at: c => c.glory, start: () => 0, aria: 'Glory won by each ruler, round by round' },
+    glory: { label: 'Glory', sub: 'battle and Beacon points after each round', at: c => c.glory, start: () => 0, aria: 'Glory won by each ruler, round by round' },
     army: { label: 'Army', sub: 'soldiers after each round', at: c => c.econ && c.econ.soldiers, start: () => 6, aria: 'Soldiers each ruler had, round by round' },
     income: { label: 'Income', sub: 'gold per round from land', at: c => c.econ && c.econ.income, start: () => E.RICH_INCOME, aria: 'Gold income of each ruler, round by round' },
   };
@@ -839,7 +917,7 @@
 
   // ── who fought whom: rulers on a circle, alliances, attacks (thicker = more soldiers), betrayals ──
   function relationsSvg() {
-    const g = App.g, n = g.players.length, rel = E.relations(g);
+    const g = visible(), n = g.players.length, rel = E.relations(g);
     const W = 380, H = 290, cx = W / 2, cy = H / 2 + 2, rad = n === 2 ? 110 : 108, nr = 21;
     const pos = g.players.map((p, i) => { const a = -Math.PI / 2 + i * 2 * Math.PI / n + (n === 2 ? Math.PI / 2 : 0); return [cx + rad * Math.cos(a), cy + rad * Math.sin(a)]; });
     let back = '', mid = '', top = '';
@@ -980,6 +1058,7 @@
     closeModal(); closeSheet();
     if (!Replay.on) Replay.label = $('#round-label').textContent;
     Replay.on = true; Replay.list = list;
+    selectTab('feed');
     Replay.i = Math.max(0, Math.min(+i || 0, list.length - 1));
     Clock.paused = false; syncPlayBtn(); setSpeed(1);
     $('#stage').classList.add('replaying');
@@ -1045,7 +1124,7 @@
     try {
       if (!c || !c.before) return;
       mv.clearArrows(); mv.clearBubbles(); mv.highlight(-1);
-      Object.assign(mv.view, { own: c.before.own.slice(), troops: c.before.troops.slice(), fort: (c.before.fort || g.fort).slice(), allied: c.before.allied, alive: c.before.alive, caps: c.before.caps });
+      Object.assign(mv.view, { beacon: c.beacon, own: c.before.own.slice(), troops: c.before.troops.slice(), fort: (c.before.fort || g.fort).slice(), allied: c.before.allied, alive: c.before.alive, caps: c.before.caps });
       feedToRound(m.round);
       mv.wipes.clear();
       await wait(900); if (!live()) return;
@@ -1082,6 +1161,7 @@
         if (e.type === 'betrayal') { mv.shakeIt(10); mv.ring(e.tid, '#FF5A66'); }
         if (e.type === 'eliminated') mv.shakeIt(8);
         if (e.type === 'relocated') mv.floater(e.to, 'NEW CAPITAL', '#FFE08A');
+        if (e.type === 'beacon') mv.floater(e.tid, e.glory ? `BEACON +${e.glory}` : 'NO SCORE', '#60f0df');
       }
       // the words that went with it
       const said = (m.quotes || []).slice(0, 3);
@@ -1147,7 +1227,7 @@
   function humanOrders(pid, tk) {
     const g = App.g;
     return new Promise(resolve => {
-      App.human = { pid, moves: [], recruit: [], fortify: [], forge: false, resolve };
+      App.human = { pid, moves: [], recruit: [], fortify: [], forge: false, double: false, resolve };
       caption('Your orders', `${isPhone() ? 'Tap' : 'Click'} your land to recruit or fortify, then a neighbor to send soldiers. Up to 3 moves.`);
       renderOrdersBar();
     });
@@ -1173,10 +1253,12 @@
       ...h.moves.map((m, i) => `<span class="mchip">${esc(g.map.terr[m.from].name)} → ${esc(g.map.terr[m.to].name)} · ${m.troops}<button data-k="moves" data-i="${i}" title="Remove">${icon('x')}</button></span>`),
     ];
     bar.innerHTML = `<div><div class="ob-title">Your orders · ${h.moves.length}/${E.MAX_MOVES} moves · <span class="ob-gold">${icon('coin')}${gl} gold left</span></div><div class="ob-hint">${isPhone() ? 'Tap' : 'Click'} your land to recruit or fortify, then a neighbor to move.</div></div>
+      ${E.canDouble(g, h.pid) ? `<button class="double-btn" aria-pressed="${h.double}" id="ob-double">${icon('beacon')}${h.double ? 'Double on' : 'Risk Double'} · +${2 * g.beacon.value} or nothing</button>` : ''}
       <button class="ghost-btn small ob-forge${h.forge ? ' on' : ''}" id="ob-forge" ${p.weapons >= E.MAX_LEVEL || (!h.forge && gl < fc) ? 'disabled' : ''} title="Arms every soldier you own: attackers fight at strength ${E.BASE_STRENGTH + p.weapons + 1}">${icon('hammer')}<span>${p.weapons >= E.MAX_LEVEL ? 'Weapons maxed' : `${h.forge ? 'Forging' : 'Forge'} weapons ${p.weapons + 1} · ${fc}g`}</span></button>
       <div class="ob-moves">${chips.join('')}</div>
       <button class="primary-btn" id="ob-end">${icon('play')}<span>${chips.length ? 'End turn' : 'Hold position'}</span></button>`;
     bar.hidden = false;
+    $('#ob-double')?.addEventListener('click', () => { h.double = !h.double; renderOrdersBar(); });
     $$('.mchip button', bar).forEach(b => b.addEventListener('click', () => {
       const k = b.dataset.k;
       h[k].splice(+b.dataset.i, 1);
@@ -1193,7 +1275,7 @@
     $('#ob-end').addEventListener('click', () => {
       App.human = null; bar.hidden = true; $('#picker').hidden = true;
       App.mv.selected = -1; App.mv.targets = new Set();
-      h.resolve({ forge: h.forge, fortify: h.fortify.slice(), recruit: h.recruit.map(r => ({ at: r.at, n: r.n })), moves: h.moves.slice(), thought: '' });
+      h.resolve({ double: h.double, forge: h.forge, fortify: h.fortify.slice(), recruit: h.recruit.map(r => ({ at: r.at, n: r.n })), moves: h.moves.slice(), thought: '' });
     });
   }
   function onMapClick(t, x, y) {
@@ -1219,6 +1301,10 @@
   // your own territory: recruit soldiers here or raise its fort, then pick a neighbor to move
   function openTerrPicker(t, x, y) {
     const g = App.g, h = App.human, pk = $('#picker');
+    if (t === g.beacon.tid) {
+      toast('No building at the Beacon. March in from next door or pick a neighbor to move out.');
+      return;
+    }
     const gl = goldLeft(), r = h.recruit.find(q => q.at === t), canSpot = r || h.recruit.length < E.MAX_BUILDS;
     const fortNow = g.fort[t], planned = h.fortify.includes(t);
     const maxN = Math.max(0, Math.floor(gl / E.SOLDIER_COST));
@@ -1273,9 +1359,9 @@
     $('#phase-now').textContent = PHASE_NAME[ph] || '';
   }
   // labels and lies are hidden information while a human plays; everyone sees them once the game is over
-  const liesShown = () => App.humanPid < 0 || (App.g && !!App.g.winner);
+  const liesShown = () => App.humanPid < 0 || App.phase === 'over';
   function playerCard(p, ctx) {
-    const g = App.g, { lc, tt, leader, allied } = ctx;
+    const g = visible(), { lc, tt, leader, allied } = ctx;
     const allies = g.players.filter(q => allied[p.id][q.id]);
     const lies = liesShown() ? E.liesOf(g, p.id) : 0;
     const said = liesShown() ? g.messages.filter(m => m.from === p.id).length : 0;
@@ -1289,7 +1375,8 @@
         <div style="min-width:0">
           <div class="pname"><span class="nm">${esc(p.name)}</span>${p.kind === 'human' ? '<span class="pbadge-you">YOU</span>' : ''}${status}</div>
           <div class="pmodel" title="${esc(subtitle(p))}">${esc(subtitle(p))}</div>
-          <div class="pstats"><span class="pglory" title="Glory, won only in battle. First to ${g.gloryGoal} wins">${icon('trophy')}<b>${p.glory}</b><small>/${g.gloryGoal}</small></span><span class="pgold" title="Gold in the treasury, and what its land pays each round">${icon('coin')}<b>${p.gold}</b><small>+${E.incomeOf(g, p.id)}</small></span><span title="Soldiers">${icon('swords')}<b>${tt[p.id]}</b></span><span title="Territories">${icon('flag')}<b>${lc[p.id]}</b></span>
+          <div class="pstats"><span class="pglory" title="Glory from battles and the Beacon">${icon('trophy')}<b>${p.glory}</b><small>/${g.gloryGoal}</small></span><span class="pgold" title="Gold in the treasury, and what its land pays each round">${icon('coin')}<b>${p.gold}</b><small>+${E.incomeOf(g, p.id)}</small></span><span title="Soldiers">${icon('swords')}<b>${tt[p.id]}</b></span><span title="Territories">${icon('flag')}<b>${lc[p.id]}</b></span>
+            <span class="token${p.double ? '' : ' spent'}">2× ${p.double ? 'ready' : 'used'}</span>
             ${lies ? `<span class="plies" title="Lies told: messages it labeled a lie, or whispers followed by an attack on the same ruler">${icon('mask')}<b>${lies}</b></span>` : ''}
             ${p.stats.betrayals ? `<span title="Betrayals committed" style="color:var(--red)">${icon('dagger')}<b style="color:var(--red)">${p.stats.betrayals}</b></span>` : ''}
             <span class="pallies" title="Allies">${allies.map(q => `<i style="--c:${q.color}" title="Allied with ${esc(q.name)}"></i>`).join('')}</span></div>
@@ -1299,53 +1386,123 @@
           ${quote && p.alive ? `<div class="pquote">“${esc(quote)}”</div>` : ''}
         </div></div>`;
   }
+  // Each seat has a recognizable team badge even when several models share initials.
+  const badges = [
+    'M16 6l2.6 7.4L26 16l-7.4 2.6L16 26l-2.6-7.4L6 16l7.4-2.6z',
+    'M17 6h7l-6 8h5L11 26l3-9H9z',
+    'M16 8l11 8-11 8-11-8zm0 4a4 4 0 1 0 0 8 4 4 0 1 0 0-8',
+    'M7 10l8 4V8l11 8-11 8v-6l-8 4 5-6z',
+    'M8 9h4v4h2V9h4v4h2V9h4v6l-3 2v4l2 2H9l2-2v-4l-3-2z',
+    'M6 13l10-6 10 6-10 6zm2 5l8 5 8-5v3l-8 5-8-5z',
+  ];
+  const crest = p => `<svg class="crest" aria-hidden="true" viewBox="0 0 32 36" style="--pc:${p.color}"><path fill="currentColor" d="M1 3l15-3 15 3v14q0 10-15 18Q1 27 1 17z"/><path fill="${p.dark}" d="M4 5l12-2 12 2v12q0 8-12 15Q4 25 4 17z"/><path fill="currentColor" d="M4 5l12-2v29Q4 25 4 17z"/><path fill="#fff" fill-rule="evenodd" d="${badges[p.id]}"/></svg>`;
+  function scoreRow(p, rank, ctx) {
+    const g = visible(), id = p.id, delta = p.glory - (g.history[App.round - 2]?.glory[id] || 0);
+    const lies = liesShown() ? E.liesOf(g, id) : 0;
+    const desc = p.kind === 'llm' ? 'AI model' : subtitle(p);
+    const status = !p.alive ? `Out · R${p.out.round}` : App.fumbled[id] ? `${App.fumbled[id]} failed calls` : desc;
+    return `<button class="score-row${p.alive ? '' : ' out'}" data-pid="${id}" style="--pc:${p.color}" aria-pressed="${App.follow === id}" title="Follow ${esc(p.name)} in Tactics">
+      <span class="rank">${id === ctx.leader ? icon('crown') : rank + 1}</span>${crest(p)}
+      <span class="team"><b>${esc(p.name)}</b><small>${esc(status)}</small></span>
+      <span class="score">${delta ? `<small>+${delta}</small>` : ''}${p.glory}</span>
+      <span class="progress"><i style="width:${Math.min(100, 100 * p.glory / g.gloryGoal)}%"></i></span>
+      ${p.alive ? `<span class="score-stats"><span title="Soldiers">${icon('swords')}${ctx.tt[id]}</span><span title="Income each round">${icon('coin')}+${E.incomeOf(g, id)}</span>${lies ? `<span title="Lies">${icon('mask')}${lies}</span>` : ''}<span class="token${p.double ? '' : ' spent'}" title="Double token ${p.double ? 'ready' : 'used'}">2×</span></span>` : ''}
+    </button>`;
+  }
+  function renderBeacon(g) {
+    const el = $('#beacon-strip');
+    if (!g.beacon) { el.innerHTML = ''; return; }
+    const { tid, value, due } = g.beacon;
+    const bell = g.chronicle[App.round - 1]?.events.find(e => e.type === 'beacon');
+    const holder = g.players[g.own[tid]], over = App.phase === 'over';
+    const status = bell ? bell.glory ? `${g.players[bell.pid].name} +${bell.glory}` : 'No score' : over ? 'Full time' : `+${value} ${due === App.round ? 'this round' : 'next round'}`;
+    el.innerHTML = `${icon('beacon')}<b>${esc(g.map.terr[tid].name)}</b><span class="holder">${holder ? pnn(holder) : 'Neutral'}</span><strong>${esc(status)}</strong><small>${icon('trophy')}${g.gloryGoal} to win</small>`;
+    el.classList.toggle('due', due === App.round && !bell);
+  }
   function renderPlayers() {
-    const g = App.g;
+    const g = visible();
     if (!g) return;
     const lc = E.landCounts(g), tt = E.troopTotals(g);
     const N = g.map.terr.length;
-    const alive = g.players.filter(p => p.alive);
-    // the crown goes to whoever would win if the game ended now
     const order = E.rankings(g);
-    const sg = App.shownGlory, glo = p => sg && sg.has(p.id) ? sg.get(p.id) : p.glory;
-    // mid-battle, the crown follows the glory shown so far (ties keep the full ranking's order)
-    const top = sg ? order.filter(id => g.players[id].alive).reduce((b, id) => glo(g.players[id]) > glo(g.players[b]) ? id : b, order.find(id => g.players[id].alive)) : order[0];
-    const leader = g.round > 1 && alive.length ? top : -1;
-    const ctx = { lc, tt, leader, glo, allied: App.shownAllied || g.allied };
-    const cards = order.map(id => playerCard(g.players[id], ctx)).join('');
-    $('#players').innerHTML = cards;
+    const leader = g.round > 1 || g.players[order[0]].glory ? order[0] : -1;
+    const ctx = { lc, tt, leader, allied: App.shownAllied || g.allied };
+    $('#players').innerHTML = order.map((id, i) => scoreRow(g.players[id], i, ctx)).join('');
     const bar = $('#share-bar');
     const neutralCount = g.own.filter(o => o < 0).length;
+    $('#land-total').textContent = `${N - neutralCount} / ${N}`;
     bar.innerHTML = order.filter(id => lc[id] > 0).map(id => `<div class="seg" style="width:${lc[id] / N * 100}%;background:${g.players[id].color}" title="${esc(g.players[id].name)}: ${lc[id]}"></div>`).join('') +
       (neutralCount ? `<div class="seg neutral" style="width:${neutralCount / N * 100}%" title="Neutral: ${neutralCount}"></div>` : '');
     renderChips(ctx);
-    if (!$('#rulers').hidden) renderRulers(cards);
+    renderBeacon(g);
+    renderTactics();
+    if (!$('#rulers').hidden) renderRulers(order.map(id => playerCard(g.players[id], ctx)).join(''));
+    syncChipFocus();
     document.body.classList.toggle('fair', !liesShown());
   }
   // phones: the scoreboard. Seat order (so nobody jumps around), the crown on whoever would win right now.
   function renderChips(ctx) {
-    const g = App.g, el = $('#chips');
+    const g = visible(), el = $('#chips');
     if (!el || !g) return;
     el.style.setProperty('--n', g.players.length);
     el.innerHTML = g.players.map(p => {
       const lies = liesShown() ? E.liesOf(g, p.id) : 0;
-      const gl = ctx.glo(p);
+      const gl = p.glory;
       return `<button class="chip${p.alive ? '' : ' out'}${p.id === ctx.leader ? ' lead' : ''}${App.speaking.has(p.id) ? ' on' : ''}${App.thinking.has(p.id) ? ' think' : ''}" data-pid="${p.id}" style="--pc:${p.color}" aria-label="${esc(p.name)}: ${gl} glory${lies ? `, ${lies} lies` : ''}">
         ${p.id === ctx.leader ? `<svg class="ch-crown"><use href="#i-crown"/></svg>` : ''}<span class="ch-nm">${esc(p.name)}</span>
-        <span class="ch-st">${p.alive ? `<span class="g">${icon('trophy')}${gl}</span>${lies ? `<span class="l">${icon('mask')}${lies}</span>` : ''}` : '<span class="x">out</span>'}</span>
+        <span class="ch-st">${p.alive ? `<span class="g">${icon('trophy')}${gl}</span>${p.double ? '<span class="token">2×</span>' : ''}${lies ? `<span class="l">${icon('mask')}${lies}</span>` : ''}` : '<span class="x">out</span>'}</span>
       </button>`;
     }).join('');
   }
-  // phones: the Rulers sheet. Who is fighting, allied with and lying to whom, then every ruler's card.
+  // Quotes are the rulers' own words. The play name, orders and result come from the record.
+  function renderTactics() {
+    const g = visible(), root = $('#tactics');
+    if (!g || App.background || $('.side.right').dataset.tab !== 'tactics') return;
+    const round = App.review || App.round, c = g.chronicle[round - 1];
+    const current = round === App.round;
+    const list = g.players.filter(p => (App.follow < 0 || App.follow === p.id) && (c ? c.before.alive[p.id] : p.alive));
+    const notes = list.map(p => {
+      const id = p.id, t = current && App.talks[id], note = c?.notes[id];
+      const plan = c?.plans[id] || t?.plan;
+      const show = liesShown() || App.humanPid === id;
+      const play = c && B.tactic(g, c, id);
+      const auto = c ? c.talkStandIn.includes(id) : t?.auto;
+      const double = c?.events.some(e => e.type === 'double' && e.pid === id);
+      const quote = (k, text, fallback) => text ? `<p><small>${k}${fallback ? ' · stand-in' : ''}</small> “${esc(text)}”</p>` : '';
+      const comment = show ? quote('Plan', plan, auto) + (note?.thought !== plan ? quote('Decision', note?.thought, note?.auto) : '') : '';
+      const waiting = !show ? 'Private until full time' : !t && !c ? 'Choosing a plan…' : 'No plan shared';
+      return `<article class="play-note${current && App.speaking.has(id) ? ' on' : ''}" style="--pc:${p.color}" data-pid="${id}">
+        <button data-track="${id}" aria-pressed="${App.follow === id}" title="Follow ${esc(p.name)}">${crest(p)}<b>${esc(p.name)}</b><span>${esc(play?.label || (p.kind === 'bot' ? E.PERSONAS[p.persona].label : subtitle(p)))}</span></button>
+        ${comment || (!play ? `<p class="pending">${waiting}</p>` : '')}
+        ${play ? `<p class="called"><small>${note?.auto ? 'Stand-in' : 'Orders'}</small> ${esc(play.orders)}</p>` : ''}
+        ${play?.result ? `<p class="result"><small>Result</small> ${esc(play.result)}</p>` : double ? '<p class="result">Double at stake</p>' : ''}
+      </article>`;
+    }).join('');
+    const pinned = g.players[App.follow];
+    const trail = pinned ? g.chronicle.filter(entry => entry.round < round && entry.before.alive[pinned.id]).slice(-4).reverse().map(entry => {
+      const past = B.tactic(g, entry, pinned.id);
+      if (!past) return '';
+      const delta = entry.glory[pinned.id] - (g.history[entry.round - 2]?.glory[pinned.id] || 0);
+      return `<button class="past-play" data-round="${entry.round}"><span>R${entry.round}</span><b>${esc(past.label)}</b><strong>+${delta}</strong><small>${esc(past.result || past.orders)}</small></button>`;
+    }).join('') : '';
+    const status = App.phase === 'over' ? 'Final' : Clock.paused ? 'Paused' : 'Live';
+    root.innerHTML = `<div class="tactic-nav"><button data-round="${round - 1}" aria-label="Previous round" ${round <= 1 ? 'disabled' : ''}>${icon('next')}</button>
+      <b>Round ${round}</b><button data-round="${round + 1}" aria-label="Next round" ${current ? 'disabled' : ''}>${icon('next')}</button>
+      ${current ? `<span>${status}</span>` : `<button class="return-live" data-round="${App.round}">Back to R${App.round}</button>`}</div>
+      ${pinned ? `<button class="unpin" data-track="${pinned.id}">Following ${esc(pinned.name)} ${icon('x')}</button>` : ''}
+      ${notes || '<p class="pending">Eliminated before this round. Go back to review earlier plays.</p>'}
+      ${trail ? `<div class="trail"><h3>Earlier plays</h3>${trail}</div>` : ''}`;
+  }
+  // The Rulers sheet. Who is fighting, allied with and lying to whom, then every ruler's card.
   function renderRulers(cards) {
-    const g = App.g, el = $('#rulers');
+    const g = visible(), el = $('#rulers');
     if (!g) return;
     const web = liesShown() && g.chronicle.length ? `<div class="r-sec">Who's fighting, allied with and lying to whom</div>${relationsSvg()}` : '';
     const key = isPhone() ? `<div class="r-sec">On the map</div><div class="r-key">${$('#legend').innerHTML}</div>` : '';
     el.innerHTML = `${web}<div class="r-sec">The rulers <small>ranked as if the game ended now</small></div><div class="r-cards">${cards}</div>${key}`;
   }
   function renderTyping() {
-    const g = App.g, el = $('#typing');
+    const g = visible(), el = $('#typing');
     const ids = [...App.thinking].filter(id => g.players[id] && g.players[id].kind !== 'human');
     $$('#chips .chip').forEach(c => c.classList.toggle('think', App.thinking.has(+c.dataset.pid)));
     if (!Beat.on) renderIdle();
@@ -1425,7 +1582,7 @@
   }
   function feedThought(pid, text, phase) {
     const p = App.g.players[pid];
-    feedAdd(`${avatar(p, 'sm')}<div><div class="f-who">${icon('brain')}${esc(p.name)} ${phase === 'orders' ? 'thinks' : 'plans'} privately</div><div class="f-text">${esc(text)}</div></div>`, 'f-thought', 'thought', isSecret(pid, -2));
+    feedAdd(`${avatar(p, 'sm')}<div><div class="f-who">${icon('brain')}${esc(p.name)} · ${phase === 'orders' ? 'decision' : 'plan'}</div><div class="f-text">${esc(text)}</div></div>`, 'f-thought', 'thought', isSecret(pid, -2));
   }
   function feedEv(cls, ic, html, kind) { feedAdd(`${icon(ic)}<div>${html}</div>`, 'f-ev ' + cls, kind); }
   function feedSys(ic, text, kind) { feedEv('sys', ic, esc(text), kind); }
@@ -1469,15 +1626,20 @@
     $('#feed').dataset.f = f;
     const feed = $('#feed'); feed.scrollTop = feed.scrollHeight;
   }
-  function openSheet(tab) {
+  function selectTab(tab) {
     const side = $('.side.right');
-    tab = tab || 'feed';
     side.dataset.tab = tab;
     if (tab === 'lies') setFilter('lies');
     else if (tab === 'feed' && $('#feed').dataset.f === 'lies') setFilter('all');
     $('#rulers').hidden = tab !== 'rulers';
     if (tab === 'rulers') renderPlayers();
+    if (tab === 'tactics') renderTactics();
+    if (tab === 'feed') $('#feed').scrollTop = $('#feed').scrollHeight;
     $$('#sheet-tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === (tab === 'lies' ? 'feed' : tab)));
+  }
+  function openSheet(tab) {
+    const side = $('.side.right');
+    selectTab(tab || 'tactics');
     if (!isPhone()) return;
     side.classList.add('open');
     if (!Clock.paused && !App.background && !App.human && !Replay.on) { Clock.paused = true; App.sheetPaused = true; syncPlayBtn(); }
@@ -1485,7 +1647,6 @@
   }
   function closeSheet() {
     $('.side.right').classList.remove('open');
-    $('#rulers').hidden = true;
     if (App.sheetPaused) { App.sheetPaused = false; Clock.paused = false; syncPlayBtn(); }
   }
 
@@ -1493,10 +1654,11 @@
   function onHover(t, x, y) {
     const tip = $('#tooltip');
     if (t < 0 || !App.g) { tip.hidden = true; return; }
-    const g = App.g, T = g.map.terr[t], o = App.mv.view.own[t];
+    const g = visible(), T = g.map.terr[t], o = App.mv.view.own[t];
     const p = o >= 0 ? g.players[o] : null;
     const tags = [];
-    if (T.capitalOf >= 0 && o === T.capitalOf) tags.push(`Capital of ${esc(p.name)}`);
+    if (t === (App.mv.view.beacon || g.beacon)?.tid) tags.push('Beacon · no recruiting or new forts');
+    if (p && (App.mv.view.caps?.[o] ?? p.capital) === t) tags.push(`Capital of ${esc(p.name)}`);
     else if (T.capitalOf >= 0 || T.formerCapital) tags.push('Former capital');
     if (T.rich) tags.push('Gold mine');
     const fort = (App.mv.view.fort || g.fort)[t], troops = App.mv.view.troops[t], pays = (T.rich || T.capitalOf >= 0 || T.formerCapital) ? E.RICH_INCOME : E.LAND_INCOME;
@@ -1537,15 +1699,20 @@
   }
 
   function showHelp() {
-    modal(`<h2>How LLM Wars works</h2><p class="sub">AI rulers share one island. Every round has the same three beats, so you can follow everything that happens.</p>
+    const resume = !Clock.paused && !App.background;
+    if (resume) togglePause();
+    modal(`<h2>How to score</h2><p class="sub">First to ${App.g.gloryGoal} glory with a clear lead wins. Or be the last ruler standing.</p>
       <div class="howto">
+        <div><b>${icon('beacon')}The Beacon</b>Hold the diamond with at least one soldier at the end of every even round for <strong>+${E.BEACON_GLORY} glory</strong>. The final round always pays <strong>+${E.FINAL_GLORY}</strong> instead. The Beacon moves after scoring. Nobody can recruit or build forts there, so help has to march in. Control is checked after eliminations.</div>
+        <div><b><i>2×</i>Double</b>Each ruler gets one token. Play it secretly with orders on a scoring round to double the Beacon prize. Miss and the token is gone.</div>
+        <div><b>${icon('brain')}Read the play</b>Pick a ruler in the standings to follow them. Tactics pairs their own words with orders and results. Use the arrows to revisit previous rounds.</div>
         <div><b><i>$</i>Gold</b>Every round your land pays <strong>gold</strong>: capitals and gold mines <strong>3</strong>, other land <strong>1</strong>. Gold is the only way to grow your army: <strong>soldiers</strong> cost 1, a <strong>fort</strong> level costs 4 (defense where it stands), <strong>weapons</strong> cost 5, 10, 15 (attack, for every soldier you own).</div>
-        <div><b><i>1</i>Talk</b>Everyone talks at once. Each ruler posts one <strong>public</strong> message, can send up to two <strong>private</strong> messages, and can offer <strong>alliances</strong>. Two rulers who offer each other an alliance become allies. You can read all of it, including their private plans.</div>
+        <div><b><i>1</i>Talk</b>Everyone talks at once. Each ruler can post one public message, send two private messages and offer alliances. Mutual offers make allies; attacking one is a betrayal. Spectators can read every plan. If you play, rival plans stay hidden until full time.</div>
         <div><b><i>2</i>Orders</b>Then each ruler secretly spends its gold and gives up to <strong>3 moves</strong>, sending soldiers to a neighboring territory. Everything happens at the same moment.</div>
         <div><b><i>3</i>Battle</b><strong>Power = soldiers × strength.</strong> Every soldier fights at 2, plus the weapons level when attacking or the fort level when defending. The stronger side wins and loses soldiers worth the loser's power.</div>
-        <div><b><i>4</i>Conquer</b>Only battle wins glory: take a territory from another ruler <strong>+1</strong>, beat back an attack of 3+ soldiers <strong>+1</strong>, storm a rival's <strong>capital</strong> <strong>+5</strong> and take its empire and treasury. Neutral land earns no glory. First to the <strong>glory goal</strong> wins. Otherwise the game ends after the last round and the <strong>leader wins</strong>: most glory, then land, soldiers, gold. There is always exactly one winner, and the crown shows who it would be right now. Lose your capital and you're out, unless you stormed another capital that same round: then your court moves there. Attacking an ally is announced as a <strong>betrayal</strong>.</div>
+        <div><b><i>4</i>Conquer</b>Take a rival’s territory for the first time <strong>+1</strong>, repel 3+ soldiers <strong>+1</strong>, storm a capital <strong>+5</strong> and take the empire. Lose your capital and you’re out unless you stormed another that round. At full time the leader wins: glory, then land, soldiers and gold.</div>
       </div>
-      <div class="modal-actions"><button class="primary-btn" data-close>Got it</button></div>`);
+      <div class="modal-actions"><button class="primary-btn" data-close>Got it</button></div>`, { onClose: () => { if (resume && Clock.paused) togglePause(); } });
   }
 
   // Each lab's seat as [direct ref, OpenRouter ref]. Presets use your direct key for a lab when you have one,
@@ -1730,7 +1897,7 @@
     $('#v-again').addEventListener('click', () => { closeModal(); startMatch(App.setup, {}); });
     $('#v-new').addEventListener('click', () => { closeModal(); showSetup(); });
     renderAnalysis();
-    if (p) confetti(g.players.map(x => x.color).concat(['#FFD66B', '#ffffff']));
+    if (p && !App.mv.opts.reduced) confetti(g.players.map(x => x.color).concat(['#FFD66B', '#ffffff']));
   }
 
   function confetti(colors) {
@@ -1769,6 +1936,8 @@
     b.innerHTML = Clock.paused ? icon('play') : icon('pause');
     b.classList.toggle('paused', Clock.paused);
     b.title = Clock.paused ? 'Resume (Space)' : 'Pause (Space)';
+    b.setAttribute('aria-label', b.title);
+    if (App.g) renderTactics();
   }
   function togglePause() { Clock.paused = !Clock.paused; syncPlayBtn(); if (Replay.on) syncReplayBar(); }
   function hideHome() { $('#home').classList.add('gone'); App.homeOpen = false; App.mv.opts.interactive = true; }
@@ -1822,12 +1991,15 @@
       interactive: true,
       // on a phone the transcript sheet covers the whole map: no point drawing it until the sheet closes
       isCovered: () => phoneMq.matches && sideEl.classList.contains('open'),
-      pad: innerWidth <= 900 ? { t: 16, r: 10, b: 12, l: 10 } : { t: 58, r: 26, b: 190, l: 26 },
+      reduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
+      pad: { t: 24, r: 14, b: 18, l: 14 },
       onHover, onHoverMove: (t, x, y) => moveTip(x, y),
       onClick: onMapClick,
       clickable: t => !!App.human && (App.g.own[t] === App.human.pid || (App.mv.selected >= 0 && App.g.map.terr[App.mv.selected].adj.includes(t))),
     });
     App.mv.start();
+    new ResizeObserver(() => fitNow($('#now'))).observe($('#now'));
+    phoneMq.addEventListener('change', () => { if (!phoneMq.matches) closeSheet(); });
     syncLegend();
     $('#btn-theme').addEventListener('click', showThemes);
     document.addEventListener('click', e => {
@@ -1854,20 +2026,32 @@
       }
     });
     $('#btn-play').addEventListener('click', togglePause);
+    $('#btn-next').addEventListener('click', skipBeat);
     const pl = $('#players');
-    pl.addEventListener('mouseover', e => { const c = e.target.closest('.pcard'); App.mv.highlight(c ? +c.dataset.pid : -1); });
+    pl.addEventListener('mouseover', e => { const c = e.target.closest('.score-row'); App.mv.highlight(c ? +c.dataset.pid : -1); });
     pl.addEventListener('mouseleave', () => App.mv.highlight(-1));
-    pl.addEventListener('click', e => { const c = e.target.closest('.pcard'); if (!c) return; const pid = +c.dataset.pid; setFollow(App.follow === pid ? -1 : pid); });
-    // phones: the scoreboard opens a ruler's card; a card in the sheet follows that ruler in the transcript
+    function track(pid) {
+      App.review = null;
+      setFollow(App.follow === pid ? -1 : pid);
+      openSheet('tactics');
+      $('#tactics').scrollTop = 0;
+    }
+    pl.addEventListener('click', e => { const c = e.target.closest('.score-row'); if (c) track(+c.dataset.pid); });
+    $('#tactics').addEventListener('click', e => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.track != null) track(+b.dataset.track);
+      if (b.dataset.round) {
+        App.review = +b.dataset.round === App.round ? null : +b.dataset.round;
+        renderTactics(); $('#tactics').scrollTop = 0;
+      }
+    });
     $('#chips').addEventListener('click', e => {
       const c = e.target.closest('.chip'); if (!c) return;
-      openSheet('rulers');
-      const card = $(`#rulers .pcard[data-pid="${c.dataset.pid}"]`);
-      if (card) { card.scrollIntoView({ block: 'center' }); card.classList.add('hl'); setTimeout(() => card.classList.toggle('hl', false), 1600); }
+      track(+c.dataset.pid);
     });
     $('#rulers').addEventListener('click', e => { const c = e.target.closest('.pcard'); if (!c) return; setFollow(+c.dataset.pid); openSheet('feed'); });
     $('#sheet-tabs').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (b) openSheet(b.dataset.tab); });
-    $('#btn-log').addEventListener('click', () => { if ($('.side.right').classList.contains('open')) closeSheet(); else openSheet('feed'); });
+    $('#btn-log').addEventListener('click', () => { if (sideEl.classList.contains('open')) closeSheet(); else openSheet(sideEl.dataset.tab); });
     $('#now').addEventListener('click', () => skipBeat());
     const setKey = on => { $('#legend').classList.toggle('show', on); $('#key-btn').setAttribute('aria-expanded', on); };
     $('#key-btn').addEventListener('click', () => setKey(!$('#legend').classList.contains('show')));
@@ -1880,7 +2064,8 @@
     $$('#filters button').forEach(b => b.addEventListener('click', () => setFilter(b.dataset.f)));
     document.addEventListener('keydown', e => {
       if (e.target.matches('input, textarea, select')) return;
-      if (e.key === 'Escape') { if ($('#modal-root').firstChild) closeModal(); else if (Replay.on) { stopReplay(); showDebrief(); } else { $('#picker').hidden = true; App.mv.selected = -1; App.mv.targets = new Set(); } }
+      if (e.key === 'Escape') { if ($('#modal-root').firstChild) closeModal(); else if (sideEl.classList.contains('open')) closeSheet(); else if (Replay.on) { stopReplay(); showDebrief(); } else { $('#picker').hidden = true; App.mv.selected = -1; App.mv.targets = new Set(); } }
+      else if ($('#modal-root').firstChild || sideEl.classList.contains('open') || App.homeOpen) return;
       else if (e.key === 'Enter' && e.target.matches('[data-act][tabindex]')) e.target.dispatchEvent(new MouseEvent('click', { bubbles: true }));
       else if (e.key === ' ') { e.preventDefault(); togglePause(); }
       else if (e.key === 'ArrowRight' || e.key === 'n') skipBeat();

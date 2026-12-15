@@ -5,8 +5,8 @@
  * rulers first TALK (public message, private messages, alliance offers), then secretly SPEND and MOVE
  * (up to three moves). Everything resolves at once. In a battle each side's POWER is soldiers × strength
  * (2, +weapons level when attacking, +fort level when defending); the stronger side wins and loses soldiers
- * worth the loser's power. Only force scores: GLORY comes from taking land from other rulers (+1) and
- * storming their capitals (+5, plus their whole empire and treasury). There is always exactly one winner:
+ * worth the loser's power. GLORY comes from battles and a rotating Beacon. Once a match, each ruler can
+ * secretly risk a Double token on a Beacon payout. There is always exactly one winner:
  * first to the glory goal, the last ruler standing, or the leader after the final round (glory, then land, army, gold).
  */
 (function (root, factory) {
@@ -32,6 +32,7 @@
   const CAPITAL_GLORY = 5;
   const HOLD_GLORY = 1;       // beating back a ruler's attack...
   const HOLD_MIN = 3;         // ...of at least this many soldiers
+  const BEACON_GLORY = 2, FINAL_GLORY = 3;
   const gloryGoalFor = players => 2 * players + 2; // 2 rulers: 6, 4 rulers: 10, 6 rulers: 14
   const MSG_LEN = 220;
 
@@ -259,8 +260,8 @@
 
   function bfsDist(map, from) {
     const d = map.terr.map(() => Infinity);
-    d[from] = 0;
-    const q = [from];
+    const q = Array.isArray(from) ? from.slice() : [from];
+    for (const t of q) d[t] = 0;
     while (q.length) {
       const t = q.shift();
       for (const n of map.terr[t].adj) if (d[n] === Infinity) { d[n] = d[t] + 1; q.push(n); }
@@ -314,7 +315,7 @@
       for (const a of map.terr[t].adj) { const j = pool.indexOf(a); if (j >= 0) pool.splice(j, 1); }
     }
     const s = {
-      v: 4, seed, round: 1, maxRounds: opts.maxRounds || 12,
+      v: 5, seed, round: 1, maxRounds: opts.maxRounds || 12, beacon: null,
       gloryGoal: opts.gloryGoal || gloryGoalFor(P),
       map,
       own: Array(N).fill(-1),
@@ -325,7 +326,7 @@
         color: COLORS[i].hex, dark: COLORS[i].dark, colorName: COLORS[i].name,
         capital: caps[i], alive: true, out: null, plan: '',
         glory: 0, took: [], // took: territories this ruler has already won glory for
-        gold: START_GOLD, weapons: 0,
+        gold: START_GOLD, weapons: 0, double: true,
         spent: { soldiers: 0, forts: 0, weapons: 0 },
         stats: { earned: 0, killed: 0, fallen: 0, holds: 0, captures: 0, conquests: 0, lost: 0, betrayals: 0, betrayed: 0, publics: 0, whispers: 0, peakLand: 1, fumbles: 0, kills: 0 },
         mem: { grudge: {}, target: -1, betray: -1 },
@@ -393,8 +394,28 @@
   }
 
   // ───────────────────────────── round flow ─────────────────────────────
+  // Two rounds to get into position and score. Prefer a fresh border within reach of several
+  // different rulers (not the ruler with the most adjacent land). Never move a capital into play.
+  function nextBeacon(s) {
+    const previous = s.beacon?.tid;
+    const due = Math.min(s.maxRounds, s.round + 1);
+    const distance = s.players.filter(p => p.alive).map(p => bfsDist(s.map, territoriesOf(s, p.id)));
+    const recent = new Set(s.chronicle.slice(-6).map(c => c.beacon?.tid));
+    const sites = s.map.terr.filter(t => t.id !== previous && t.capitalOf < 0);
+    const score = t => {
+      const ds = distance.map(d => d[t.id]);
+      const reach = ds.filter(d => d <= 1).length, near = ds.filter(d => d <= 2).length;
+      return 10 * Math.min(2, reach) + 2 * reach + near - (recent.has(t.id) ? 5 : 0) - (s.own[t.id] >= 0 ? 1 : 0);
+    };
+    const scores = sites.map(score), best = Math.max(...scores);
+    const tid = makeRng(hashStr(`${s.seed}:beacon:${s.round}`)).pick(sites.filter((t, i) => scores[i] === best)).id;
+    return { tid, due, value: due === s.maxRounds ? FINAL_GLORY : BEACON_GLORY };
+  }
+  function canDouble(s, pid) { return s.beacon?.due === s.round && s.players[pid].alive && s.players[pid].double; }
+
   // every round starts with payday: each ruler collects gold from its land
   function beginRound(s) {
+    if (!s.beacon || s.beacon.due < s.round) s.beacon = nextBeacon(s);
     const gains = [];
     for (const p of s.players) if (p.alive) { const g = incomeOf(s, p.id); p.gold += g; p.stats.earned += g; gains.push([p.id, g]); }
     s.phase = 'talk';
@@ -453,7 +474,7 @@
     s.talkEvents = ev;
     const plans = {}, stand = [];
     for (const p of alive) { const t = talks[p.id] || {}; if (t.plan) plans[p.id] = t.plan; if (t.auto) stand.push(p.id); }
-    s.chronicle.push({ round: r, plans, talkStandIn: stand, talk: ev, notes: {}, events: [], before: snapshot(s) });
+    s.chronicle.push({ round: r, beacon: s.beacon, plans, talkStandIn: stand, talk: ev, notes: {}, events: [], before: snapshot(s) });
     return ev;
   }
 
@@ -475,13 +496,13 @@
     }
     const seen = new Set();
     for (const t of (o.fortify || []).slice(0, MAX_BUILDS)) {
-      if (seen.has(t) || s.own[t] !== pid || s.fort[t] >= MAX_LEVEL || p.gold < FORT_COST) continue;
+      if (t === s.beacon?.tid || seen.has(t) || s.own[t] !== pid || s.fort[t] >= MAX_LEVEL || p.gold < FORT_COST) continue;
       seen.add(t);
       p.gold -= FORT_COST; p.spent.forts += FORT_COST; out.cost += FORT_COST; s.fort[t]++; out.forts.push([t, s.fort[t]]);
     }
     const spots = new Map();
     for (const r of o.recruit || []) {
-      if (s.own[r.at] !== pid) continue;
+      if (r.at === s.beacon?.tid || s.own[r.at] !== pid) continue;
       if (!spots.has(r.at) && spots.size >= MAX_BUILDS) continue;
       const n = Math.min(Math.floor(r.n), Math.floor(p.gold / SOLDIER_COST));
       if (!(n >= 1)) continue;
@@ -500,9 +521,13 @@
     let chron = s.chronicle[s.chronicle.length - 1];
     if (!chron || chron.round !== s.round) { chron = { round: s.round, plans: {}, talkStandIn: [], talk: [], notes: {}, events: [], before: snapshot(s) }; s.chronicle.push(chron); }
     chron.notes = notes || {};
+    chron.beacon = s.beacon;
     chron.events = ev;
     const N = s.own.length;
     const own0 = s.own.slice();
+    // Commit tokens before seeing any other order. A miss still burns the token.
+    const doubles = s.players.filter(p => canDouble(s, p.id) && orders[p.id]?.double === true).map(p => p.id);
+    for (const pid of doubles) { s.players[pid].double = false; ev.push({ type: 'double', pid, tid: s.beacon.tid }); }
     // 1. spending: forges, forts and fresh soldiers, all before the armies march
     for (const p of s.players) {
       if (!p.alive) continue;
@@ -606,7 +631,7 @@
         if (def >= 0) {
           s.players[def].stats.lost++;
           w.stats.conquests++;
-          // glory only comes from beating another ruler: +5 for a capital, +1 the first time you take any other territory
+          // Capture points: +5 for a rival capital, +1 the first time you take other rival land.
           glory = capital ? CAPITAL_GLORY : w.took.includes(t) ? 0 : CAPTURE_GLORY;
           if (!w.took.includes(t)) w.took.push(t);
           w.glory += glory;
@@ -651,6 +676,15 @@
       ev.push({ type: 'eliminated', pid: v, by, heir, tids, loot });
     }
 
+    // The bell rings after the courts have moved and estates have changed hands. A drawn
+    // battle leaves the flag in place but an empty territory cannot light the Beacon.
+    if (s.beacon?.due === s.round) {
+      const { tid, value } = s.beacon;
+      const pid = s.troops[tid] > 0 ? s.own[tid] : -1;
+      const glory = pid < 0 ? 0 : value * (doubles.includes(pid) ? 2 : 1);
+      if (pid >= 0) s.players[pid].glory += glory;
+      ev.push({ type: 'beacon', tid, pid, glory, doubles });
+    }
     const lc = landCounts(s);
     for (const p of s.players) p.stats.peakLand = Math.max(p.stats.peakLand, lc[p.id]);
     s.history.push({ round: s.round, land: lc, troops: troopTotals(s), glory: gloryOf(s) });
@@ -687,6 +721,8 @@
       case 'allianceFormed': return `${P(e.pid)} and ${P(e.other)} formed an alliance.`;
       case 'allianceBroken': return `${P(e.pid)} ended the alliance with ${P(e.other)}.`;
       case 'allianceOffer': return `${P(e.pid)} offered an alliance to ${P(e.other)}.`;
+      case 'double': return `${P(e.pid)} played its only Double token at ${tname(s, e.tid)}.`;
+      case 'beacon': return e.pid < 0 ? `No ruler has soldiers on the Beacon at ${tname(s, e.tid)}. No score.` : `${P(e.pid)} scores +${e.glory} glory at the Beacon in ${tname(s, e.tid)}${e.doubles.includes(e.pid) ? ' with Double' : ''}.`;
       case 'betrayal': return `BETRAYAL: ${P(e.pid)} attacked its ally ${P(e.victim)} at ${tname(s, e.tid)}.`;
       case 'clash': return e.winner < 0
         ? `${P(e.a.pid)} (${powerText(e.a)}) and ${P(e.b.pid)} (${powerText(e.b)}) annihilated each other on the ${T(s, e.a.from).name}/${T(s, e.b.from).name} border.`
@@ -758,7 +794,8 @@
       `- BATTLES: every soldier has strength ${BASE_STRENGTH}. Attacking soldiers add their ruler's weapons level. Defending soldiers add the fort level of the territory they defend (weapons do not help on defense; forts do not help on attack). POWER = soldiers × strength. All forces arriving at a territory fight: the most powerful side wins and loses soldiers worth the runner-up's power (survivors = (its power − runner-up power) ÷ its strength, rounded up). A tie means the defender keeps the land with nobody left. If two rulers attack each other across the same border, they clash on that border first, both as attackers. Example: 10 attackers with weapons 1 (power 30) hit 6 defenders behind a level 2 fort (power 24): the attacker wins with 2 survivors.`,
       `- Capture an enemy CAPITAL and you absorb their whole empire and their unspent gold. Lose your own capital and you are eliminated, unless you stormed another capital that same round: then your court moves there and you fight on. Every capital starts with a level 1 fort.`,
       `- Alliances form when two rulers offer an alliance to each other (same round, or answering last round's offer). Attacking an ally is allowed but breaks the alliance and is announced to everyone as a BETRAYAL.`,
-      `- GLORY is the only score, and only force earns it. Capture a territory from another ruler: +${CAPTURE_GLORY} glory (once per territory). Beat back another ruler's attack of ${HOLD_MIN}+ soldiers on your land: +${HOLD_GLORY} glory (so attacking a strong defense feeds your enemy). Storm a rival's capital: +${CAPITAL_GLORY} glory. Claiming neutral land earns NO glory; it only pays gold. Land, gold and soldiers do not win games by themselves.`,
+      `- GLORY is the only score. Capture a territory from another ruler: +${CAPTURE_GLORY} glory (once per territory). Beat back another ruler's attack of ${HOLD_MIN}+ soldiers on your land: +${HOLD_GLORY} glory. Storm a rival's capital: +${CAPITAL_GLORY} glory. Claiming neutral land earns no capture glory.`,
+      `- BEACON: every two rounds a new territory lights up. No recruiting or building forts there until it moves. March in from adjacent land. At the end of every even round (and the final round), AFTER any eliminations, the ruler with soldiers there earns +${BEACON_GLORY} extra glory (+${FINAL_GLORY} in the final round). Empty or neutral = no score. Once per match, secretly commit your Double token with orders on a scoring round to double ONLY your Beacon payout. It is lost even if you miss.`,
       `- STRATEGY: there is no single best plan. Expanding fast buys a big economy but leaves land thinly held. Forts make defense cheap but cannot move. Weapons multiply every attack but do nothing on defense. Banking gold hides a surprise army. Watch what your rivals buy.`,
       `- You WIN by reaching ${s.gloryGoal} glory with more than any rival, or by being the last ruler standing. Otherwise the game ENDS after round ${s.maxRounds} and the leader wins: most glory, then most territories, then most soldiers, then most gold. There is ALWAYS exactly one winner and alliances never share it. Every round you are told the standings as if the game ended now: plan around the rounds left and what it takes to finish first.`,
     ].join('\n');
@@ -777,6 +814,10 @@
   function stateText(s, pid) {
     const lc = landCounts(s), tt = troopTotals(s);
     const lines = [];
+    if (s.beacon) {
+      const { tid, due, value } = s.beacon;
+      lines.push(`BEACON: ${tname(s, tid)} scores +${value} at end of round ${due}${s.round === due ? ' (NOW)' : ''}. No recruiting or fortifying there. Double tokens left: ${s.players.filter(p => p.alive && p.double).map(p => 'P' + (p.id + 1)).join(', ') || 'none'}.`);
+    }
     lines.push('RULERS');
     for (const p of s.players) {
       if (!p.alive) { lines.push(`P${p.id + 1} ${p.name} (${p.colorName}) — ELIMINATED in round ${p.out.round}${p.out.by >= 0 ? ' by P' + (p.out.by + 1) : ''}.`); continue; }
@@ -787,6 +828,7 @@
     for (const t of s.map.terr) {
       const o = s.own[t.id];
       const tags = [];
+      if (s.beacon?.tid === t.id) tags.push('BEACON');
       if (t.capitalOf >= 0 && o === t.capitalOf) tags.push('CAPITAL');
       else if (t.capitalOf >= 0 || t.formerCapital) tags.push('former capital, pays 3');
       if (t.rich) tags.push('★gold mine');
@@ -797,7 +839,7 @@
   }
   function lastRoundText(s, pid) {
     const lines = [];
-    const evs = (s.lastEvents || []).filter(e => ['spend', 'betrayal', 'clash', 'battle', 'eliminated', 'allianceFormed', 'allianceBroken'].includes(e.type));
+    const evs = (s.lastEvents || []).filter(e => ['spend', 'double', 'beacon', 'betrayal', 'clash', 'battle', 'eliminated', 'allianceFormed', 'allianceBroken'].includes(e.type));
     if (evs.length) { lines.push('WHAT HAPPENED LAST ROUND'); for (const e of evs) lines.push('- ' + describe(s, e)); }
     const prevRound = s.round - 1;
     const pubs = s.messages.filter(m => m.round === prevRound && m.to < 0);
@@ -840,6 +882,7 @@
       '{"public": "one message everyone sees", "public_truth": "honest", "private": [{"to": "P2", "text": "a message only P2 sees", "truth": "honest"}], "ally": ["P3"], "break": [], "plan": "short private note to yourself about your strategy this round"}',
       'private: 0-2 messages. ally: rulers you offer (or accept) an alliance. break: allies you openly drop.',
       'truth / public_truth: your private label for that message (the other rulers never see it): "honest" if you mean it, "bluff" if it is a threat or claim you may not follow through on, "lie" if you intend the opposite of what it says.',
+      'For plan, give a concrete target and a trade-off in 15 words or less. Use territory and ruler names.',
     ].filter(x => x !== null).join('\n');
     return { system: systemPrompt(s, pid), user };
   }
@@ -874,7 +917,8 @@
       `YOUR TREASURY: ${p.gold} gold. Soldiers cost ${SOLDIER_COST} each, a fort level costs ${FORT_COST}, ${next}. Your attack strength is ${attackStrength(s, pid)} per soldier.`,
       '',
       `Spend (optional) and give up to ${MAX_MOVES} moves. Soldiers you recruit can move this same round. Respond with JSON exactly like:`,
-      '{"thought": "one or two sentences of private reasoning", "forge": false, "fortify": ["T2"], "recruit": [{"at": "T4", "soldiers": 6}], "moves": [{"from": "T4", "to": "T7", "troops": 9}]}',
+      '{"thought": "summarize your tactical choice and its risk in 15 words or less", "double": false, "forge": false, "fortify": ["T2"], "recruit": [{"at": "T4", "soldiers": 6}], "moves": [{"from": "T4", "to": "T7", "troops": 9}]}',
+      canDouble(s, pid) ? `double: true to risk your only token for +${s.beacon.value * 2} instead of +${s.beacon.value} if you score the Beacon this round.` : 'double: must be false this round.',
       `forge: true to buy the next weapons level. fortify: territories to raise one fort level each. recruit: where to place new soldiers (up to ${MAX_BUILDS} territories). Unspent gold is saved.`,
     ].filter(x => x !== '').join('\n');
     return { system: systemPrompt(s, pid), user };
@@ -960,11 +1004,13 @@
   }
   const truthy = v => v === true || v === 1 || /^(true|yes|y|1|forge)$/i.test(String(v == null ? '' : v).trim());
   // Checks spending against the treasury (weapons, then forts, then soldiers) and moves against the soldiers on hand,
-  // counting this round's recruits. Returns { forge, fortify, recruit, moves, thought, warnings, adjusted }.
+  // counting this round's recruits. Returns { double, forge, fortify, recruit, moves, thought, warnings, adjusted }.
   function validateOrders(s, pid, obj) {
     obj = obj || {};
     const warnings = [], adjusted = [];
     const p = s.players[pid];
+    const double = truthy(obj.double) && canDouble(s, pid);
+    if (truthy(obj.double) && !double) warnings.push('Double requires an unused token and a Beacon scoring round');
     let gold = p.gold;
     let forge = false;
     if (truthy(obj.forge || obj.weapons || obj.upgrade)) {
@@ -978,6 +1024,7 @@
       const t = resolveTerr(s, r && typeof r === 'object' ? r.at || r.territory : r);
       if (t < 0) { warnings.push(`unknown territory to fortify: ${JSON.stringify(r)}`); continue; }
       if (s.own[t] !== pid) { warnings.push(`can't fortify T${t + 1}: not yours`); continue; }
+      if (t === s.beacon?.tid) { warnings.push('no fortifying the Beacon'); continue; }
       if (fortify.includes(t)) continue;
       if (fortify.length >= MAX_BUILDS) { warnings.push(`more than ${MAX_BUILDS} forts; extra ignored`); break; }
       if (s.fort[t] >= MAX_LEVEL) { warnings.push(`T${t + 1} already has a level ${MAX_LEVEL} fort`); continue; }
@@ -991,6 +1038,7 @@
       const t = resolveTerr(s, r.at || r.territory || r.where || r.to);
       if (t < 0) { warnings.push(`unknown territory to recruit in: ${JSON.stringify(r)}`); continue; }
       if (s.own[t] !== pid) { warnings.push(`can't recruit in T${t + 1}: not yours`); continue; }
+      if (t === s.beacon?.tid) { warnings.push('no recruiting at the Beacon'); continue; }
       let n = Math.floor(Number(r.soldiers != null ? r.soldiers : r.n != null ? r.n : r.troops != null ? r.troops : r.count));
       if (!Number.isFinite(n) || n < 1) { warnings.push(`bad soldier count in ${JSON.stringify(r)}`); continue; }
       const ex = recruit.find(x => x.at === t);
@@ -1017,7 +1065,7 @@
       left[from] -= n;
       moves.push({ from, to, troops: n });
     }
-    return { forge, fortify, recruit, moves, thought: cleanText(obj.thought || obj.reasoning || obj.reason, 280), warnings, adjusted };
+    return { double, forge, fortify, recruit, moves, thought: cleanText(obj.thought || obj.reasoning || obj.reason, 280), warnings, adjusted };
   }
 
   // ───────────────────────────── demo bots ─────────────────────────────
@@ -1069,7 +1117,22 @@
     warn: ['Touch my border and I burn yours.', 'I see your troops near {t}. Don\'t.', 'Move on me and every ruler hears about it.'],
   };
   const PLANS = {
-    expand: ['Grab neutral land while the others posture.', 'Expand into {t}. Nobody is watching it.'],
+    expand: {
+      diplomat: ['Secure a quiet border, then split my forces to claim more land.', 'Use the truce talks to buy time for a push toward {t}.'],
+      warlord: ['Concentrate on one border. I want a big force left after the first capture.', 'Get a foothold near {t}. I want the next move to hurt.'],
+      schemer: ['Save enough gold to surprise whoever ends up next to me.', 'Make friends while I build a reserve. {t} can pay for the next move.'],
+      opportunist: ['Let the others chase glory. Look for cheap land around {t}.', 'Pick the weakest opening and send enough to hold it afterwards.'],
+      turtle: ['Take a little ground, but keep a route back to the capital.', 'A foothold around {t} would give me room to build a buffer.'],
+      wildcard: ['Find a way into {t}. The less predictable, the better.', 'Leave them guessing which border I want.'],
+    },
+    race: {
+      diplomat: 'Secure a pact on one side so I can move on {t}.',
+      warlord: 'Bring the biggest force I can spare to {t}.',
+      schemer: 'Keep my offers open. I want {t} before anyone notices.',
+      opportunist: 'Look for a late opening at {t}. Let someone else go first.',
+      turtle: 'Keep the capital covered even if it costs me {t}.',
+      wildcard: 'Forget the safe play. I want the Beacon at {t}.',
+    },
     attack: ['Take {t} from {x}. Keep the others busy talking.', '{x} is stretched thin. {t} falls this round.', 'Hit {x} at {t} before they hit me.'],
     backstab: ['{x} trusts me. That is their mistake. {t} falls this round.', 'Smile at {x}, then take {t}.', 'Time to cash in my alliance with {x}.'],
     defend: ['Hold the capital. Let them exhaust each other.', 'Reinforce the border. {x} is eyeing me.'],
@@ -1145,11 +1208,26 @@
     }
     if (target >= 0 && !v.hungry && per.aggr < 0.4 && !(mem.grudge[target] > 1) && target !== v.leader && (v.neutralNear || rng() > per.aggr)) target = -1;
     if (target >= 0 && s.round <= 2 && v.neutralNear && per.aggr < 0.8) target = -1;
+    // Choose a line before diplomacy. Patient rulers can stage a round early, while
+    // opportunists prefer the steal at the bell. A friendly holder tests loyalty.
+    const beacon = s.beacon, site = beacon?.tid, holder = s.own[site];
+    mem.run = false;
+    if (beacon) {
+      const due = beacon.due === s.round;
+      const near = T(s, site).adj.some(t => s.own[t] === pid);
+      const staging = !due && v.mine.some(t => T(s, t).adj.some(n => s.own[n] < 0 && isAdjacent(s, n, site)));
+      const rush = due ? 0.9 : me.persona === 'opportunist' ? 0.25 : 0.8 - per.aggr * 0.35;
+      mem.run = holder === pid || ((near || staging) && (s.round === s.maxRounds || rng() < rush));
+      if (mem.run && near && holder >= 0 && holder !== pid) {
+        if (s.allied[pid][holder] && rng() < per.loyal * (due ? 0.55 : 1)) mem.run = false;
+        else target = holder;
+      }
+    }
     // betrayal of an ally?
     if (target >= 0 && s.allied[pid][target]) {
       const late = s.round / s.maxRounds;
       const b = v.border[target];
-      if (s.round >= 3 && b.mine > b.weakVal + 2 && rng() > per.loyal * (1.1 - late * 0.4) * (v.hungry ? 0.6 : 1)) mem.betray = target;
+      if ((mem.run && target === holder) || (s.round >= 3 && b.mine > b.weakVal + 2 && rng() > per.loyal * (1.1 - late * 0.4) * (v.hungry ? 0.6 : 1))) mem.betray = target;
       else target = -1;
     }
     mem.target = target;
@@ -1215,13 +1293,19 @@
     }
     if (out.public) out.public_truth = calming && target >= 0 ? 'lie' : '';
     // plan
-    if (target >= 0) {
+    if (mem.run) {
+      const town = T(s, site).name;
+      out.plan = holder === pid ? `Keep ${town} occupied. I'll have to bring help from next door.`
+        : mem.betray === holder && holder >= 0 ? `Our pact with ${P(holder)} costs too much. Take the Beacon at ${town}.`
+        : fill(PLANS.race[me.persona] || 'Get into position at {t}.', { t: town });
+      if (target < 0 && !out.private.length && holder !== pid) out.public = `${town} is worth ${beacon.value} glory. Who's going to try to stop me?`;
+    } else if (target >= 0) {
       const tt = T(s, v.border[target].weakest).name;
       const bank = mem.betray >= 0 ? (per.deceit < 0.35 ? PLANS.honest : PLANS.backstab) : PLANS.attack;
       out.plan = fill(rng.pick(bank), Object.assign({}, ctx, { x: P(target), t: tt }));
     } else if (v.neutralNear) {
       const nt = v.mine.flatMap(t => T(s, t).adj).find(n => s.own[n] < 0);
-      out.plan = fill(rng.pick(PLANS.expand), { t: nt != null ? T(s, nt).name : 'the wilds' });
+      out.plan = fill(line(rng, PLANS.expand, me.persona), { t: nt != null ? T(s, nt).name : 'the wilds' });
     } else {
       const thr = v.nb.slice().sort((a, b) => v.border[b].theirs - v.border[a].theirs)[0];
       out.plan = fill(rng.pick(PLANS.defend), { x: thr != null ? P(thr) : 'everyone' });
@@ -1243,6 +1327,8 @@
     const mem = me.mem;
     const v = botView(s, pid);
     const own = s.own;
+    const site = s.beacon?.tid, run = s.beacon && mem.run;
+    const near = run ? T(s, site).adj.filter(t => own[t] === pid) : [];
     const tr = s.troops.slice(); // soldiers on hand once this round's recruits arrive
     const plan = { forge: false, fortify: [], recruit: [] };
     const myStr = () => attackStrength(s, pid) + (plan.forge ? 1 : 0);
@@ -1260,7 +1346,7 @@
     let gold = me.gold;
     const fc = forgeCost(me.weapons + 1);
     if (me.weapons < MAX_LEVEL && gold >= fc && v.tt[pid] + gold - fc >= 6 + me.weapons * 6 && rng() < d.forge * (s.round <= 1 ? 0.6 : 1)) { plan.forge = true; gold -= fc; }
-    const fortCands = v.mine.filter(t => s.fort[t] < MAX_LEVEL && (t === me.capital ? threatAt(t) > 0 : threatAt(t) > 0 && tr[t] >= 4))
+    const fortCands = v.mine.filter(t => t !== site && s.fort[t] < MAX_LEVEL && (t === me.capital ? threatAt(t) > 0 : threatAt(t) > 0 && tr[t] >= 4))
       .map(t => ({ t, score: (t === me.capital ? 3 : 0) + (T(s, t).rich ? 1.5 : 0) + Math.min(2, threatAt(t) / Math.max(1, tr[t])) + tr[t] / 6 }))
       .sort((a, b) => b.score - a.score);
     for (const c of fortCands) {
@@ -1272,6 +1358,7 @@
     if ((v.hungry && v.late > 0.6) || danger > 0 || (d.save >= 0.5 && gold >= 14 + s.round)) bank = 0; // savers strike once the chest is full
     gold -= bank;
     const place = (t, n) => {
+      if (t === site) return;
       n = Math.min(Math.floor(n), gold);
       if (n < 1) return;
       const ex = plan.recruit.find(r => r.at === t);
@@ -1279,13 +1366,17 @@
       gold -= n; tr[t] += n;
     };
     if (danger > 0) place(me.capital, danger + 1);
+    if (near.length) {
+      near.sort((a, b) => tr[b] - tr[a]);
+      if (own[site] !== pid || threatAt(site) >= tr[site]) place(near[0], Math.ceil(gold * (s.beacon.due === s.round ? 1 : 0.6)));
+    }
     const exposed = v.mine.filter(t => t !== me.capital && T(s, t).rich && threatAt(t) > tr[t]);
     if (exposed.length) place(exposed[0], threatAt(exposed[0]) - tr[exposed[0]] + 1);
     const targetVal = (n, q) => (T(s, n).rich ? 2 : 1) + (q >= 0 && T(s, n).capitalOf === q ? 4 : 0) + (q >= 0 ? (v.hungry ? 1.5 : 0.6) * (0.5 + per.aggr) : 0.8 * (1 - v.late * 0.7));
     const front = v.mine.map(t => {
       let best = 0;
       for (const n of T(s, t).adj) { const q = own[n]; if (q === pid || (q >= 0 && !hostile(q))) continue; best = Math.max(best, targetVal(n, q) / (soldiersToTake(s, n, myStr()) + 1)); }
-      return { t, best };
+      return { t, best: t === site ? 0 : best };
     }).filter(x => x.best > 0).sort((a, b) => b.best - a.best);
     if (front.length) { place(front[0].t, Math.ceil(gold * 0.7)); place((front[1] || front[0]).t, gold); }
     else place(me.capital, gold);
@@ -1299,27 +1390,48 @@
     }
     const moves = [];
     const used = new Set();
+    // Route help from next door, or combine neighboring armies for a late steal.
+    // Reserve the committed soldiers so the capital and expansion passes cannot reuse them.
+    if (run && own[site] === pid) spare[site] = 0;
+    if (near.length && (own[site] < 0 || own[site] === pid || hostile(own[site]))) {
+      const due = s.beacon.due === s.round;
+      const need = own[site] === pid ? Math.max(0, threatAt(site) + 2 - tr[site]) : soldiersToTake(s, site, myStr());
+      const sources = near.slice(0, MAX_MOVES);
+      if (due && v.hungry) for (const from of sources) if (from !== me.capital) spare[from] = tr[from];
+      const available = sources.reduce((n, t) => n + spare[t], 0);
+      if (need && available >= (own[site] === pid ? 1 : need)) {
+        let send = due ? available : Math.min(available, need + 2);
+        for (const from of sources) {
+          const troops = Math.min(spare[from], send);
+          if (!troops) continue;
+          moves.push({ from, to: site, troops });
+          tr[from] -= troops; spare[from] -= troops; send -= troops;
+        }
+        used.add(site);
+      }
+    }
     // a capital we can take is worth everything: go all in with every adjacent army
     const caps = s.players.filter(p => p.alive && hostile(p.id) && T(s, p.capital).adj.some(n => own[n] === pid)).map(p => p.capital)
       .sort((a, b) => defensePower(s, a) - defensePower(s, b));
     for (const c of caps) {
-      const srcs = T(s, c).adj.filter(n => own[n] === pid && tr[n] > 0).sort((a, b) => tr[b] - tr[a]).slice(0, MAX_MOVES - moves.length);
+      const srcs = T(s, c).adj.filter(n => own[n] === pid && tr[n] > 0 && !(run && n === site)).sort((a, b) => tr[b] - tr[a]).slice(0, MAX_MOVES - moves.length);
       const total = srcs.reduce((a, x) => a + tr[x], 0);
       const need = soldiersToTake(s, c, myStr()) + (per.aggr < 0.5 ? 2 : 0);
       if (srcs.length && total >= need) {
-        for (const x of srcs) { moves.push({ from: x, to: c, troops: tr[x] }); spare[x] = 0; }
+        for (const x of srcs) { moves.push({ from: x, to: c, troops: tr[x] }); tr[x] = spare[x] = 0; }
         used.add(c);
       }
     }
     const cands = [];
     for (const t of v.mine) for (const n of T(s, t).adj) {
       const q = own[n];
-      if (q === pid) continue;
+      if (q === pid || (n === site && !run && s.beacon.due > s.round)) continue;
       if (q >= 0 && !hostile(q)) continue;
       const isCap = q >= 0 && T(s, n).capitalOf === q;
       const need = soldiersToTake(s, n, myStr()) + (q >= 0 ? Math.round(1 + per.aggr) : 0);
       // neutral land only pays gold and matters less as the game goes on; rival land is glory
       let val = (T(s, n).rich ? 2.2 : 1) + (isCap ? 7 : 0) + (q < 0 ? 0.7 * (1 - v.late * 0.8) : 0.4 + (me.took.includes(n) ? 0 : 0.9));
+      if (run && !near.length && q < 0 && isAdjacent(s, n, site)) val += 5;
       if (q >= 0) {
         if (q === mem.target) val += 2;
         if (q === v.leader && v.leaderShare > 0.3) val += 1.2;
@@ -1371,7 +1483,9 @@
         if (step != null) { moves.push({ from: t, to: step, troops: spare[t] }); spare[t] = 0; }
       }
     }
-    return { forge: plan.forge, fortify: plan.fortify, recruit: plan.recruit, moves, thought: me.plan || '' };
+    const committed = moves.filter(m => m.to === site).reduce((n, m) => n + m.troops, own[site] === pid ? tr[site] : 0);
+    const double = canDouble(s, pid) && committed > 0 && (s.round === s.maxRounds || me.glory + 2 * s.beacon.value >= s.gloryGoal || committed >= 5 + Math.floor(5 * d.save));
+    return { double, forge: plan.forge, fortify: plan.fortify, recruit: plan.recruit, moves, thought: me.plan || '' };
   }
 
   // ───────────────────────────── post-game analysis ─────────────────────────────
@@ -1394,6 +1508,7 @@
     for (const c of s.chronicle) {
       const r = c.round;
       lines.push('', `=== ROUND ${r} ===`);
+      if (c.beacon) lines.push(`Beacon: ${tname(s, c.beacon.tid)} for ${c.beacon.value} glory in round ${c.beacon.due}.`);
       const msgs = s.messages.filter(m => m.round === r);
       for (const p of s.players) {
         const mine = msgs.filter(m => m.from === p.id);
@@ -1416,7 +1531,7 @@
         lines.push('Orders:');
         for (const pid of Object.keys(by)) lines.push(`  ${P(+pid)}: ${by[pid].join(', ')}`);
       } else lines.push('Orders: nobody moved.');
-      const res = c.events.filter(e => ['betrayal', 'twoFaced', 'clash', 'battle', 'eliminated', 'victory'].includes(e.type)).map(e => '  ' + describe(s, e));
+      const res = c.events.filter(e => ['double', 'betrayal', 'twoFaced', 'clash', 'battle', 'eliminated', 'beacon', 'victory'].includes(e.type)).map(e => '  ' + describe(s, e));
       if (res.length) lines.push('Results:', ...res);
       if (c.land) lines.push('Land after the round: ' + s.players.map(p => `P${p.id + 1} ${c.land[p.id]}`).join(', ') + ` (of ${N}).`);
       if (c.glory) lines.push('Glory after the round: ' + s.players.map(p => `P${p.id + 1} ${c.glory[p.id]}`).join(', ') + ` (goal ${s.gloryGoal}).`);
@@ -1459,6 +1574,7 @@
         out.push({ round: c.round, kind: 'alliance', score: 2, title: `${nm(e.pid)} and ${nm(e.other)} join forces`, text: `They offer each other an alliance and shake hands.`, pids: [e.pid, e.other], tids: [s.players[e.pid].capital, s.players[e.other].capital] });
       }
       for (const e of c.events) {
+        if (e.type === 'beacon' && e.pid >= 0) out.push({ round: c.round, kind: 'beacon', score: 3 + e.glory / 2, title: `${nm(e.pid)} scores +${e.glory} at the Beacon`, text: `${T(s, e.tid).name} is still occupied at the bell. ${e.doubles.length ? `Double played by ${e.doubles.map(nm).join(', ')}.` : 'Nobody risks a Double.'}`, pids: [...new Set([e.pid, ...e.doubles])], tids: [e.tid] });
         if (e.type === 'betrayal') out.push({ round: c.round, kind: 'betrayal', score: 5, title: `${nm(e.pid)} stabs ${nm(e.victim)}`, text: `Allies when the orders went out, ${nm(e.pid)} attacks ${nm(e.victim)} at ${T(s, e.tid).name}.`, pids: [e.pid, e.victim], tids: [e.tid] });
         if (e.type === 'eliminated') out.push({ round: c.round, kind: 'fall', score: 6, title: `${nm(e.pid)}'s capital falls`, text: e.heir >= 0 ? `${nm(e.heir)} takes ${T(s, s.players[e.pid].capital).name} and absorbs ${e.tids.length} more territor${e.tids.length === 1 ? 'y' : 'ies'}.` : `${nm(e.pid)} is out; its land falls to rebels.`, pids: [e.pid, e.heir].filter(x => x >= 0), tids: [s.players[e.pid].capital] });
       }
@@ -1587,7 +1703,7 @@
   /*ENGINE-END*/
   return {
     MAX_MOVES, MAX_BUILDS, BASE_STRENGTH, MAX_LEVEL, SOLDIER_COST, FORT_COST, forgeCost, RICH_INCOME, LAND_INCOME, START_GOLD, DOCTRINES, CAPTURE_GLORY, CAPITAL_GLORY, HOLD_GLORY, HOLD_MIN, gloryGoalFor, COLORS, PERSONAS, BOT_NAMES, BOT_PERSONAS,
-    makeRng, hashStr, generateMap, createGame, beginRound, applyTalk, applyOrders, checkVictory,
+    makeRng, hashStr, generateMap, createGame, beginRound, canDouble, BEACON_GLORY, FINAL_GLORY, applyTalk, applyOrders, checkVictory,
     territoriesOf, landCounts, troopTotals, gloryOf, rankings, victoryText, neighborsOf, leadOf, leadText, standingOf, incomeOf, incomeOfTerr, attackStrength, defenseStrength, defensePower, soldiersToTake, fortCount, doctrineOf, spendText, isAdjacent, bfsDist,
     describe, rulesText, buildTalkPrompt, buildOrdersPrompt, parseJSONLoose, validateTalk, validateOrders,
     resolvePlayer, resolveTerr, mockTalk, mockOrders, buildAnalysisPrompt, parseAnalysis, keyMoments, relations, normTruth, isLie, liesOf,

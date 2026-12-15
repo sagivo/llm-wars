@@ -150,6 +150,7 @@
       for (const t of s.map.terr) for (const seg of t.coast) seg.forEach(([x, y], i) => (i ? this.coast.lineTo(x, y) : this.coast.moveTo(x, y)));
       this.borderPaths = s.map.borders.map(b => { const p = new Path2D(); b.pts.forEach(([x, y], i) => (i ? p.lineTo(x, y) : p.moveTo(x, y))); return p; });
       this.fx = []; this.arrows = []; this.planned = []; this.wipes.clear(); this.pulses.clear();
+      this.spot = null; this.hl = this.selected = this.hover = -1; this.targets.clear();
       this._dropGrounds();
       this.clearBubbles();
       this.resize();
@@ -207,6 +208,7 @@
     // frame these territories (null: back to the whole island)
     focus(tids, opts) {
       opts = opts || {};
+      if (this.opts.reduced || this.opts.overview) tids = null;
       if (!this.s || !tids || !tids.length || !this.B) { this.camT = null; return; }
       const B = this.B;
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -543,7 +545,7 @@
     floater(t, text, color) { const c = this.s.map.terr[t].c; this.fx.push({ k: 'float', x: c[0], y: c[1], text, color: color || '#fff', t0: this.now(), dur: 1300 }); }
     envelope(fromT, toT, color, dur, priv) { this.fx.push({ k: 'env', from: fromT, to: toT, color, t0: this.now(), dur: dur || 1100, priv }); }
     ring(t, color) { const c = this.s.map.terr[t].c; this.fx.push({ k: 'ring', x: c[0], y: c[1], color, t0: this.now(), dur: 900 }); }
-    shakeIt(a) { this.shake = { t0: this.now(), amp: a }; }
+    shakeIt(a) { if (!this.opts.reduced) this.shake = { t0: this.now(), amp: a }; }
     setThinking(pid, on) { if (on) this.thinking.add(pid); else this.thinking.delete(pid); }
     // dim everyone but one ruler and draw its whisper lines for a moment
     spotlight(pid, to, dur) { this.spot = { pid, to: to || [], t0: this.now(), dur: dur || 2000 }; }
@@ -680,6 +682,13 @@
 
       const terr = this.s.map.terr;
       this.wt(ctx);
+      const beacon = this.view.beacon || this.s.beacon;
+      if (beacon) {
+        const path = this.paths[beacon.tid];
+        ctx.strokeStyle = '#062338'; ctx.lineWidth = 5 * px; ctx.stroke(path);
+        ctx.strokeStyle = '#60f0df'; ctx.lineWidth = 2.5 * px; ctx.stroke(path);
+        ctx.fillStyle = 'rgba(96,240,223,0.14)'; ctx.fill(path);
+      }
       // hover / selection
       if (this.selected >= 0) {
         ctx.strokeStyle = '#fff'; ctx.lineWidth = 3.5 * px; ctx.stroke(this.paths[this.selected]);
@@ -778,6 +787,16 @@
       }
       stamp.post = 1;
       if (this.opts.labels !== false) for (const site of sites) { this.st(ctx); th.drawLabel(ctx, this, site); }
+      if (beacon) {
+        // A fixed-size broadcast marker stays upright when the island turns on phones.
+        const [x, y] = this.centerOf(beacon.tid);
+        this.st(ctx); ctx.save();
+        ctx.translate(x, Math.max(14, y - this.R * 1.5 - 7 + (this.opts.reduced ? 0 : 2 * Math.sin(now / 300))));
+        const diamond = new Path2D('M0 -12 L10 0 L0 12 L-10 0 Z');
+        ctx.strokeStyle = '#062338'; ctx.lineWidth = 4; ctx.stroke(diamond); ctx.fillStyle = '#60f0df'; ctx.fill(diamond);
+        ctx.scale(0.57, 0.57); ctx.fillStyle = '#062338'; ctx.fill(diamond);
+        ctx.scale(0.45, 0.45); ctx.fillStyle = '#fff'; ctx.fill(diamond); ctx.restore();
+      }
       // effects
       this.fx = this.fx.filter(f => {
         const k = (now - f.t0) / f.dur;

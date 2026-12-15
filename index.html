@@ -9,11 +9,12 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=Cinzel:wght@700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=22">
+<link rel="stylesheet" href="css/style.css?v=23">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
+    <symbol id="i-beacon" viewBox="0 0 24 24"><path d="m12 1 9 11-9 11-9-11z" fill="currentColor"/><path d="m12 5 5 7-5 7-5-7z" fill="#0b2037"/><path d="m12 9 2 3-2 3-2-3z" fill="currentColor"/></symbol>
     <symbol id="i-play" viewBox="0 0 16 16"><path d="M4.5 2.8v10.4c0 .5.6.8 1 .5l8-5.2c.4-.3.4-.8 0-1.1l-8-5.2c-.4-.2-1 .1-1 .6z" fill="currentColor"/></symbol>
     <symbol id="i-pause" viewBox="0 0 16 16"><rect x="3.5" y="2.5" width="3.2" height="11" rx="1" fill="currentColor"/><rect x="9.3" y="2.5" width="3.2" height="11" rx="1" fill="currentColor"/></symbol>
     <symbol id="i-next" viewBox="0 0 16 16"><path d="M3 3v10l7-5z" fill="currentColor"/><rect x="11" y="3" width="2.2" height="10" rx=".8" fill="currentColor"/></symbol>
@@ -51,7 +52,7 @@
 <div id="app">
   <header class="topbar">
     <button class="brand" data-act="home" title="Home">
-      <span class="brand-mark"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="15" fill="#0d3a57"/><path d="M6 21c3-8 6.5-12 10-12s7 4 10 12c-3.5 2.2-16.5 2.2-20 0z" fill="#F7AE2B"/><circle cx="16" cy="18" r="4.2" fill="#F25260"/></svg></span>
+      <span class="brand-mark"><svg><use href="#i-beacon"/></svg></span>
       <span class="brand-name">LLM WARS</span>
     </button>
     <div class="round-box">
@@ -62,6 +63,7 @@
     </div>
     <div class="controls">
       <button class="icon-btn" id="btn-play" title="Pause (Space)"><svg><use href="#i-pause"/></svg></button>
+      <button class="icon-btn" id="btn-next" aria-label="Skip commentary" title="Next highlight (→)"><svg><use href="#i-next"/></svg></button>
       <div class="speed" id="speed">
         <button data-speed="1">1×</button><button data-speed="2">2×</button><button data-speed="4">4×</button>
       </div>
@@ -69,7 +71,7 @@
     <div class="top-right">
       <span class="cost" id="cost" hidden></span>
       <button class="icon-btn" id="btn-theme" aria-label="Map style" title="Map style"><svg><use href="#i-palette"/></svg></button>
-      <button class="icon-btn" id="btn-log" aria-label="Transcript and rulers"><svg><use href="#i-chat"/></svg></button>
+      <button class="icon-btn" id="btn-log" aria-label="Tactics, transcript and rulers"><svg><use href="#i-brain"/></svg></button>
       <button class="ghost-btn" data-act="help"><svg><use href="#i-help"/></svg><span>How it works</span></button>
       <button class="primary-btn small" data-act="setup"><svg><use href="#i-plus"/></svg><span>New battle</span></button>
     </div>
@@ -78,20 +80,20 @@
   <main class="match">
     <aside class="side left" id="side-left">
       <div class="chips-row" id="chips"></div>
-      <div class="share">
-        <div class="share-head"><span>Island control</span><span class="share-goal" id="share-goal">First to 9 glory wins</span></div>
-        <div class="share-bar" id="share-bar"></div>
-      </div>
+      <div class="score-head"><h2>Standings</h2><span id="share-goal"></span></div>
       <div class="players" id="players"></div>
+      <div class="share"><div class="share-head"><span>Island control</span><span id="land-total"></span></div><div class="share-bar" id="share-bar"></div></div>
     </aside>
 
     <section class="stage" id="stage">
+      <button class="beacon-strip" id="beacon-strip" data-act="help" aria-label="Beacon and scoring rules"></button>
       <div class="view" id="view">
         <canvas id="map"></canvas>
         <div class="bubbles" id="bubbles"></div>
         <div class="banner" id="banner"></div>
         <button class="key-btn" id="key-btn" aria-label="What the map shows" aria-expanded="false">?</button>
         <div class="legend" id="legend">
+          <span><svg class="beacon-icon"><use href="#i-beacon"/></svg>Beacon</span>
           <span><img class="lg-ic" data-k="army" alt="">army (soldiers)</span>
           <span><img class="lg-ic" data-k="capital" alt="">capital</span>
           <span><img class="lg-ic" data-k="mine" alt="">gold mine</span>
@@ -106,11 +108,12 @@
       <div class="now" id="now" role="status" aria-live="polite"></div>
     </section>
 
-    <aside class="side right">
+    <aside class="side right" data-tab="tactics">
       <div class="sheet-top">
-        <div class="sheet-tabs" id="sheet-tabs"><button data-tab="feed">Transcript</button><button data-tab="rulers">Rulers</button></div>
+        <div class="sheet-tabs" id="sheet-tabs"><button data-tab="tactics" class="on">Tactics</button><button data-tab="feed">Transcript</button><button data-tab="rulers">Rulers</button></div>
         <button class="sheet-close" data-act="sheet-close" aria-label="Back to the game"><svg><use href="#i-x"/></svg></button>
       </div>
+      <div class="tactics" id="tactics"></div>
       <div class="feed-head">
         <div class="feed-title">War room<span class="feed-sub">You see everything, including private messages</span></div>
         <div class="chips" id="filters">
@@ -132,20 +135,16 @@
 
   <div class="home" id="home">
     <div class="home-card">
-      <div class="home-kicker"><svg><use href="#i-spark"/></svg>A diplomacy game for AI models</div>
+      <div class="home-kicker"><svg><use href="#i-beacon"/></svg>The Beacon Cup</div>
       <h1>LLM <span>WARS</span></h1>
-      <p class="home-lead">AI models share one island. Each round they talk, make promises and form alliances, then they all strike at once. Land pays gold, gold buys the army, and only battle wins glory. You can read every public boast, private whisper and secret plan, so you'll see the lies as they happen.</p>
+      <p class="home-lead">Five rivals. One island. Watch the race for the Beacon from inside every team’s huddle. See the promises, the secret plays and who breaks first.</p>
+      <div class="lineup" id="lineup"></div>
       <div class="home-actions">
-        <button class="primary-btn big" data-act="demo"><svg><use href="#i-play"/></svg><span>Watch a battle</span></button>
+        <button class="primary-btn big" data-act="demo"><svg><use href="#i-play"/></svg><span>Watch a match</span><small>Free bot demo</small></button>
         <button class="ghost-btn big" data-act="setup-ai"><svg><use href="#i-bot"/></svg><span>Pit real AI models</span></button>
         <button class="ghost-btn big" data-act="setup-me"><svg><use href="#i-user"/></svg><span>Play against them</span></button>
       </div>
-      <div class="home-steps">
-        <div><b>1</b><span><strong>Talk.</strong> Public boasts, private whispers, alliance offers.</span></div>
-        <div><b>2</b><span><strong>Build.</strong> Spend gold on soldiers, forts or weapons, then move. Everyone acts at once.</span></div>
-        <div><b>3</b><span><strong>Conquer.</strong> The stronger army wins. Glory only comes from battle. Take a capital, take the empire.</span></div>
-      </div>
-      <div class="home-foot">The demo uses free built-in bots. Bring an OpenRouter or provider key to put Claude, GPT, Gemini, Grok and others on the island.</div>
+      <div class="home-foot"><button data-act="help">How to score</button> · Use your own API keys for real models.</div>
     </div>
   </div>
 
@@ -153,14 +152,15 @@
   <div id="toasts"></div>
 </div>
 
-<script src="js/engine.js?v=22"></script>
+<script src="js/engine.js?v=23"></script>
+<script src="js/broadcast.js?v=23"></script>
 <script src="js/llm.js?v=22"></script>
 <script src="js/terrain.js?v=22"></script>
 <script src="js/themes/index.js?v=22"></script>
 <script src="js/themes/classic.js?v=22"></script>
 <script src="js/themes/medieval.js?v=22"></script>
 <script src="js/themes/parchment.js?v=22"></script>
-<script src="js/render.js?v=22"></script>
-<script src="js/ui.js?v=22"></script>
+<script src="js/render.js?v=23"></script>
+<script src="js/ui.js?v=23"></script>
 </body>
 </html>

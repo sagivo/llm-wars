@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 const require = createRequire(import.meta.url);
 const E = require('../js/engine.js');
+const B = require('../js/broadcast.js');
 
 let pass = 0, fail = 0;
 function check(name, cond, extra) {
@@ -161,6 +162,57 @@ check('start: capitals hold 6 soldiers behind a level 1 fort, every ruler has 5 
   s.own[c] = 1; s.troops[c] = 0; s.troops[b] = 5; s.players[1].glory = 0;
   E.applyOrders(s, { 0: [{ from: b, to: c, troops: 5 }] });
   check('glory: each territory pays a ruler only once (no farming swaps)', s.own[c] === 0 && s.players[0].glory === E.CAPTURE_GLORY);
+}
+
+// ── Beacon Cup
+{
+  const s = E.createGame({ seed: 14, players: bots(5), maxRounds: 3 });
+  E.beginRound(s);
+  const { tid, due, value } = s.beacon;
+  check('the first Beacon stays off capitals and has a two-round deadline', !s.players.some(p => p.capital === tid) && due === 2 && value === 2);
+  s.own[tid] = 0; s.troops[tid] = 1;
+  const code = 'T' + (tid + 1);
+  const v = E.validateOrders(s, 0, { double: true, recruit: [{ at: code, soldiers: 2 }], fortify: [code] });
+  check('models cannot build at the Beacon or commit Double early', !v.double && !v.recruit.length && !v.fortify.length && v.warnings.length === 3);
+  const gold = s.players[0].gold;
+  const first = E.applyOrders(s, { 0: { double: true, recruit: [{ at: tid, n: 2 }], fortify: [tid] } });
+  check('the same restrictions apply to raw orders without consuming gold or the token', s.troops[tid] === 1 && !s.fort[tid] && s.players[0].gold === gold && s.players[0].double && !first.some(e => e.type === 'beacon'));
+  E.beginRound(s);
+  const prompt = E.buildOrdersPrompt(s, 0);
+  check('models see the scoring window, live target and available Double', s.beacon.tid === tid && prompt.user.includes(`BEACON: ${code} `) && prompt.user.includes('+4 instead of +2') && E.validateOrders(s, 0, { double: true }).double);
+  const scores = E.applyOrders(s, { 0: { double: true }, 1: { double: true } });
+  const bell = scores.find(e => e.type === 'beacon');
+  check('a held Beacon scores even without a battle; a miss burns the other token', bell.pid === 0 && bell.glory === 4 && !s.players[0].double && !s.players[1].double && s.players[1].glory === 0 && s.chronicle[1].glory[0] === 4);
+  E.beginRound(s);
+  check('the Beacon rotates, including an odd final round, and the old site reopens', s.beacon.tid !== tid && s.beacon.due === 3 && s.beacon.value === 3 && E.validateOrders(s, 0, { fortify: [code] }).fortify[0] === tid && !E.canDouble(s, 0));
+  s.own[s.beacon.tid] = 0; s.troops[s.beacon.tid] = 1;
+  E.applyOrders(s, { 0: { double: true } });
+  check('a spent Double cannot be reused; analysis and replay keep the original payout', s.players[0].glory === 7 && E.buildAnalysisPrompt(s).user.includes('scores +4 glory') && E.keyMoments(s).some(m => m.round === 2 && m.tids.includes(tid)));
+}
+{
+  const s = board(); const [a, b] = chain(s);
+  s.beacon = { tid: b, value: 2, due: 1 };
+  s.own[a] = 0; s.own[b] = 1; s.troops[a] = s.troops[b] = 3;
+  const ev = E.applyOrders(s, { 0: { moves: [{ from: a, to: b, troops: 3 }] }, 1: { double: true } });
+  check('a tied defense earns its normal point but an empty Beacon scores nothing', s.own[b] === 1 && s.players[1].glory === 1 && ev.find(e => e.type === 'beacon').pid === -1);
+}
+{
+  const s = board(); const [a, b, c] = chain(s);
+  moveCap(s, 1, b); s.troops[b] = 1; s.own[a] = 0; s.troops[a] = 7; s.own[c] = 1; s.troops[c] = 2;
+  s.beacon = { tid: c, value: 2, due: 1 };
+  E.applyTalk(s, { 0: { plan: 'Take the capital', private: [{ to: 1, text: 'Truce?' }] } });
+  const boardView = B.begin(s, { own: s.own.slice(), troops: s.troops.slice(), fort: s.fort.slice() });
+  const ev = E.applyOrders(s, { 0: { double: true, moves: [{ from: a, to: b, troops: 7 }] }, 1: { double: true } });
+  check('the bell follows inheritance and the payout can decide victory', !s.players[1].alive && s.players[0].glory === 9 && s.winner.pid === 0 && s.winner.reason === 'glory');
+  const live = boardView.chronicle[0];
+  check('the on-air board does not spoil the result, spent tokens, or a broken promise', boardView.players[1].alive && boardView.players[0].glory === 0 && boardView.players[1].double && !boardView.messages[0].struck && !live.events.length && !boardView.history.length);
+  for (const e of ev.filter(e => ['double', 'march'].includes(e.type))) B.reveal(boardView, e);
+  check('the featured play and tactical readout use only orders so far', B.matchup(boardView, live, -1).ids.includes(0) && B.tactic(boardView, live, 0).orders.includes('Double') && !B.tactic(boardView, live, 0).result);
+  B.reveal(boardView, ev.find(e => e.type === 'battle'));
+  check('the capture is shown before elimination and Beacon points', boardView.players[0].glory === 5 && boardView.players[1].alive && !B.tactic(boardView, live, 0).result.includes('Beacon'));
+  B.reveal(boardView, ev.find(e => e.type === 'eliminated'));
+  B.reveal(boardView, ev.find(e => e.type === 'beacon'));
+  check('on-air standings catch up at the bell, including both token outcomes', !boardView.players[1].alive && boardView.players[0].glory === 9 && B.tactic(boardView, live, 0).result.includes('Beacon +4') && B.tactic(boardView, live, 1).result.includes('Double lost'));
 }
 
 // ── diplomacy

@@ -7,6 +7,11 @@
  * (js/themes/*.js), so the same match can be shown as a painted medieval kingdom, a parchment chart or the
  * classic flat map.
  *
+ * Built for phones: everything that only changes when land changes hands (sea, land, owner colors, scenery, borders)
+ * is composed into a cached "ground" picture, so a frame is one bitmap copy plus what moves. Themes stamp their
+ * detailed sprites from a cache (MapThemes.util.stamp). Frames are capped at ~60 a second, drop to ~30 while only the
+ * scenery moves, and stop while opts.isCovered() says something covers the map.
+ *
  * Theme-facing API (what a theme hook may read or call on `v`):
  *   v.s, v.view {own, troops, fort, allied?, alive?, caps?}, v.detail (a human is playing: show militia and forts)
  *   v.terrain     the world's features (lakes, rivers, trees, peaks, fields...), see js/terrain.js
@@ -23,6 +28,9 @@
   'use strict';
   const TAU = Math.PI * 2;
   const { ease, rgba, mix } = MapThemes.util;
+  // the ground has a copy for the whole-island view and one for a zoomed-in camera (see _buildLayers): past this
+  // zoom the zoomed copy is shown, and its borders are drawn as thick as they should look at ZOOM_REF
+  const ZOOM_SWAP = 1.15, ZOOM_REF = 1.7;
 
   class MapView {
     constructor(canvas, opts) {
@@ -125,6 +133,7 @@
       for (const t of s.map.terr) for (const seg of t.coast) seg.forEach(([x, y], i) => (i ? this.coast.lineTo(x, y) : this.coast.moveTo(x, y)));
       this.borderPaths = s.map.borders.map(b => { const p = new Path2D(); b.pts.forEach(([x, y], i) => (i ? p.lineTo(x, y) : p.moveTo(x, y))); return p; });
       this.fx = []; this.arrows = []; this.planned = []; this.wipes.clear(); this.pulses.clear();
+      this.grounds = null;
       this.clearBubbles();
       this.resize();
     }
@@ -196,7 +205,10 @@
       const t = this.camT || { cx: this.V[0], cy: this.V[1], z: 1 }, c = this.cam;
       const k = 1 - Math.exp(-dt / 330);
       c.z += (t.z - c.z) * k; c.cx += (t.cx - c.cx) * k; c.cy += (t.cy - c.cy) * k;
+      // settle exactly once close: a camera at rest copies the ground 1:1 instead of resampling it every frame
       if (Math.abs(t.z - c.z) < 0.001) c.z = t.z;
+      if (Math.abs(t.cx - c.cx) < 0.05) c.cx = t.cx;
+      if (Math.abs(t.cy - c.cy) < 0.05) c.cy = t.cy;
       this._clampCam();
       this._applyCam();
     }
@@ -245,8 +257,86 @@
         let top = null;
         if (th.buildTop) { top = mk(); const o = top.getContext('2d'); o.lineJoin = 'round'; o.lineCap = 'round'; th.buildTop(o, this); }
         this.baseLayer = base; this.topLayer = top;
+        // the ground (see _ground), composed in two copies: one at screen resolution with borders as thick as the
+        // whole-island view wants them, copied 1:1 while the camera rests there, and a sharp one at the layers'
+        // resolution with thinner borders for a zoomed-in camera, made only once the camera zooms in
+        this.grounds = {
+          flat: { w: W, h: H, ls: 1, z: 1, c: null, own: null, wipes: [], src: null },
+          zoom: { w: LW, h: LH, ls: this.ls, z: ZOOM_REF, c: null, own: null, wipes: [], src: [base, top] },
+        };
       } catch (e) { this._themeFailed(e); return; }
       this.buildMs = performance.now() - t0;
+    }
+
+    // The ground: sea, land, the rulers' colors, scenery and borders. All of it changes only when land changes hands,
+    // so it is composed into one picture and a frame copies that one bitmap instead of repainting every layer
+    // (phones can't afford the repaint 60 times a second). While a capture wipes across a territory, only that
+    // territory and its neighbors (whose realm edges move with it) are repainted, and only until the wipe is done.
+    _ground(L, now) {
+      const own = this.view.own, prev = L.own, active = [...this.wipes.keys()];
+      let tids = null; // null: repaint everything
+      if (prev && prev.length === own.length) {
+        const dirty = new Set(active.concat(L.wipes));
+        let other = false;
+        for (let i = 0; i < own.length && !other; i++) if (own[i] !== prev[i] && !dirty.has(i)) other = true;
+        if (!other) { if (!dirty.size) return; tids = dirty; }
+      }
+      if (!L.c) {
+        L.c = document.createElement('canvas'); L.c.width = L.w; L.c.height = L.h;
+        // the static layers at this copy's size, shrunk once here so composing is always a 1:1 copy
+        if (!L.src) L.src = [this.baseLayer, this.topLayer].map(img => {
+          if (!img) return null;
+          const c = document.createElement('canvas'); c.width = L.w; c.height = L.h;
+          const g = c.getContext('2d'); g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+          g.drawImage(img, 0, 0, L.w, L.h);
+          return c;
+        });
+      }
+      this._composeGround(L, now, tids);
+      L.own = own.slice();
+      // a wipe painted now gets one more repaint after it ends, to settle on the new owner
+      L.wipes = active;
+    }
+    _prepareGround() {
+      if (!this.grounds || this.wipes.size || !this.s) return;
+      try { this._ground(this.cam.z < ZOOM_SWAP ? this.grounds.zoom : this.grounds.flat, this.now()); } catch (e) { this._themeFailed(e); }
+    }
+    // repaint a ground copy (tids: just those territories and their neighbors)
+    _composeGround(L, now, tids) {
+      const c = L.c, g = c.getContext('2d'), th = this.theme, B = this.B, ls = L.ls, k = this.dpr * ls;
+      g.save();
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      if (tids) {
+        const terr = this.s.map.terr, all = new Set(tids);
+        for (const t of tids) for (const a of terr[t].adj) all.add(a);
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const t of all) for (const [wx, wy] of terr[t].poly) {
+          const X = (B.a * wx + B.c * wy + B.e) * k, Y = (B.b * wx + B.d * wy + B.f) * k;
+          if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y;
+        }
+        const pad = 8 * k;
+        g.beginPath(); g.rect(Math.floor(x0 - pad), Math.floor(y0 - pad), Math.ceil(x1 - x0 + pad * 2), Math.ceil(y1 - y0 + pad * 2)); g.clip();
+      }
+      const [base, top] = L.src;
+      g.fillStyle = th.backdrop || '#071c2e'; g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(base, 0, 0);
+      // theme hooks draw through v.wt / v.px: point them at this copy (the whole island, no camera) while composing,
+      // with lines sized for the zoom the copy is shown at
+      const keep = [this.M, this.scale, this.px, this._sx, this._sy];
+      this.M = { a: B.a * ls, b: B.b * ls, c: B.c * ls, d: B.d * ls, e: B.e * ls, f: B.f * ls };
+      this.scale = this.baseScale * L.z; this.px = 1 / this.scale; this._sx = this._sy = 0;
+      try {
+        g.lineJoin = 'round'; g.lineCap = 'round';
+        this._paintOwners(g, th.paintOwner, now, !th.paintOwnerOver);
+        if (top) { g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(top, 0, 0); }
+        if (th.paintOwnerOver) this._paintOwners(g, th.paintOwnerOver, now, true);
+        this.wt(g); g.lineJoin = 'round'; g.lineCap = 'round';
+        th.drawBorders(g, this);
+        g.setLineDash([]);
+      } finally {
+        [this.M, this.scale, this.px, this._sx, this._sy] = keep;
+        g.restore();
+      }
     }
     // a theme that throws (say, one you are writing) falls back to the classic look instead of breaking the map
     _themeFailed(e) {
@@ -315,9 +405,36 @@
     clearBubbles() { for (const b of this.bubbles.values()) b.el.remove(); this.bubbles.clear(); }
 
     // ─────────── frame ───────────
-    start() { if (this._raf) return; const loop = () => { this._raf = requestAnimationFrame(loop); this.draw(); }; loop(); }
+    // At most ~60 frames a second (a 120 Hz phone would otherwise draw twice as often for nothing), ~30 while only
+    // the scenery moves (surf, ships, banners: nothing the story depends on), and none while something covers the map.
+    start() {
+      if (this._raf) return;
+      let last = -1e9;
+      const loop = ts => {
+        this._raf = requestAnimationFrame(loop);
+        if (this.opts.isCovered && this.opts.isCovered()) return;
+        if (ts - last < (this._idle ? 30 : 10.5)) {
+          // a frame skipped while nothing moves: bring the ground copy that isn't on screen up to date, so the next
+          // zoom (often a battle right after land changed hands) doesn't stall while it is composed
+          if (this._idle) this._prepareGround();
+          return;
+        }
+        last = ts;
+        this.draw();
+      };
+      this._raf = requestAnimationFrame(loop);
+    }
     stop() { cancelAnimationFrame(this._raf); this._raf = null; }
-    destroy() { this.stop(); this.ro.disconnect(); this.clearBubbles(); this.baseLayer = this.topLayer = null; }
+    destroy() { this.stop(); this.ro.disconnect(); this.clearBubbles(); this.baseLayer = this.topLayer = this.grounds = null; }
+    // is anything moving that should play smoothly? (camera, effects, captures, counts ticking, arrows, a player's input)
+    _busy(now, sp) {
+      if (this._camMoving || this.fx.length || this.wipes.size || this.pulses.size || this.shake.amp || this.bubbles.size) return true;
+      if (this.planned.length || this.targets.size || this.hover >= 0 || this.selected >= 0) return true;
+      if (sp && (now - sp.t0 < 600 || sp.dur - (now - sp.t0) < 450)) return true;
+      for (const a of this.arrows) if (now - a.t0 < a.dur) return true;
+      for (let i = 0; i < this.shown.length; i++) if (this.shown[i] !== this.view.troops[i]) return true;
+      return false;
+    }
 
     curve(a, b, bend) {
       const [x0, y0] = this.s.map.terr[a].c, [x1, y1] = this.s.map.terr[b].c;
@@ -327,8 +444,8 @@
     }
     curvePt(c, t) { const u = 1 - t; return [u * u * c.x0 + 2 * u * t * c.cx + t * t * c.x1, u * u * c.y0 + 2 * u * t * c.cy + t * t * c.y1]; }
 
-    _layer(img) {
-      const cz = this.camX, d = this.dpr, k = cz.z / this.ls;
+    _layer(img, ls) {
+      const cz = this.camX, d = this.dpr, k = cz.z / (ls || this.ls);
       this.ctx.setTransform(k, 0, 0, k, d * cz.tx + this._sx, d * cz.ty + this._sy);
       this.ctx.drawImage(img, 0, 0);
     }
@@ -352,12 +469,16 @@
     }
 
     draw() {
-      try { this._frame(); } catch (e) { this._themeFailed(e); }
+      try { this._frame(); } catch (e) { this._themeFailed(e); } finally { MapThemes.util.stamp.coarse = false; }
     }
     _frame() {
-      if (!this.s || !this.baseLayer) return;
+      if (!this.s || !this.baseLayer || !this.grounds) return;
       const ctx = this.ctx, th = this.theme, now = this.now(), rnow = performance.now();
+      const cam = this.cam, z0 = cam.z, x0 = cam.cx, y0 = cam.cy;
       this._stepCam(Math.min(100, rnow - (this.lastFrame || rnow)));
+      this._camMoving = Math.abs(cam.z - z0) > 1e-4 || Math.abs(cam.cx - x0) > 0.05 || Math.abs(cam.cy - y0) > 0.05;
+      // sprites (towns, soldiers) change size every frame of a zoom: cache them in coarse steps until it settles
+      MapThemes.util.stamp.coarse = this._camMoving;
       this.lastFrame = rnow;
       this.t = now; this.rt = rnow;
       const px = this.px;
@@ -367,20 +488,16 @@
         const k = 1 - (now - this.shake.t0) / 500;
         if (k > 0) { this._sx = (Math.random() - 0.5) * this.shake.amp * k * this.dpr; this._sy = (Math.random() - 0.5) * this.shake.amp * k * this.dpr; } else this.shake.amp = 0;
       }
-      ctx.fillStyle = th.backdrop || '#071c2e'; ctx.fillRect(0, 0, this.cv.width, this.cv.height);
-      this._layer(this.baseLayer);
+      // the ground layer covers the whole view at any zoom; only a shake can show what lies past its edge
+      if (this._sx || this._sy) { ctx.fillStyle = th.backdrop || '#071c2e'; ctx.fillRect(0, 0, this.cv.width, this.cv.height); }
+      // sea, land, who owns what (a captured territory is wiped over in a growing circle), scenery, borders
+      const ground = this.cam.z < ZOOM_SWAP ? this.grounds.flat : this.grounds.zoom;
+      this._ground(ground, now);
+      this._layer(ground.c, ground.ls);
       ctx.lineJoin = 'round'; ctx.lineCap = 'round';
       if (th.drawWater) { this.wt(ctx); th.drawWater(ctx, this); }
 
       const terr = this.s.map.terr;
-      // who owns what: the theme paints each territory; a captured one is wiped over in a growing circle
-      this._paintOwners(ctx, th.paintOwner, now, !th.paintOwnerOver);
-      if (this.topLayer) this._layer(this.topLayer);
-      if (th.paintOwnerOver) this._paintOwners(ctx, th.paintOwnerOver, now, true);
-      this.wt(ctx);
-      ctx.lineJoin = 'round'; ctx.lineCap = 'round';
-      th.drawBorders(ctx, this);
-      ctx.setLineDash([]);
       this.wt(ctx);
       // hover / selection
       if (this.selected >= 0) {
@@ -412,14 +529,16 @@
       if (focus >= 0 && this.s.players[focus]) {
         const age = sp ? now - sp.t0 : 1e9;
         const a = sp ? Math.max(0, Math.min(1, age / 220, (sp.dur - age) / 350)) : 1;
+        // one fill per shade (the rest, the ones it whispers to) and one outline, not one per territory
+        const rest = new Path2D(), told = new Path2D(), mine = new Path2D();
         for (let i = 0; i < terr.length; i++) {
           const o = this.view.own[i];
-          if (o === focus) continue;
-          const dimmer = (sp && sp.to.includes(o) ? 0.36 : 1) * (th.dimAlpha != null ? th.dimAlpha : 0.5);
-          ctx.fillStyle = rgba(th.dim || '#060C1A', dimmer * a); ctx.fill(this.paths[i]);
+          (o === focus ? mine : sp && sp.to.includes(o) ? told : rest).addPath(this.paths[i]);
         }
-        ctx.strokeStyle = `rgba(255,255,255,${0.85 * a})`; ctx.lineWidth = 2.2 * px;
-        for (let i = 0; i < terr.length; i++) if (this.view.own[i] === focus) ctx.stroke(this.paths[i]);
+        const dimA = th.dimAlpha != null ? th.dimAlpha : 0.5;
+        ctx.fillStyle = rgba(th.dim || '#060C1A', dimA * a); ctx.fill(rest);
+        if (sp && sp.to.length) { ctx.fillStyle = rgba(th.dim || '#060C1A', 0.36 * dimA * a); ctx.fill(told); }
+        ctx.strokeStyle = `rgba(255,255,255,${0.85 * a})`; ctx.lineWidth = 2.2 * px; ctx.stroke(mine);
         if (sp) {
           const fp = this.s.players[focus];
           for (const q of sp.to) {
@@ -508,6 +627,7 @@
         b.el.classList.toggle('below', below);
         b.el.style.setProperty('--tail', (x - left) + 'px');
       }
+      this._idle = !this._busy(now, sp);
     }
   }
 

@@ -134,8 +134,14 @@
   // bigger armies in companies of five standing side by side (and smaller, to fit), the short rank at the back.
   // Positions are in figure units, the front rank on y = 0 and centered on x = 0, listed back to front for drawing.
   const GX = 5.2, GY = 3.4, CG = 2.6; // column pitch, rank depth, extra gap between companies
+  const formations = new Map(); // every army of the same size stands the same way: work each one out once
   function formation(n) {
     n = Math.max(0, Math.floor(n || 0));
+    let F = formations.get(n);
+    if (!F) { if (formations.size > 400) formations.clear(); F = layOut(n); formations.set(n, F); }
+    return F;
+  }
+  function layOut(n) {
     const cols = n <= 5 ? n : n <= 20 ? 5 : 5 * Math.ceil(n / 20);
     const rows = cols ? Math.ceil(n / cols) : 0;
     const sc = cols > 5 ? Math.pow(5.5 / cols, 0.8) : rows > 2 ? 0.86 : 1;
@@ -165,6 +171,28 @@
   function turrets(ctx, x, y, s, k) {
     for (let j = 0; j < k; j++) turret(ctx, x + (j - (k - 1) / 2) * s * 1.12, y, s);
   }
+
+  // ─────────── cached sprites ───────────
+  // Towns, soldiers, coins and crowns are drawn once into a bitmap and stamped every frame after that (see
+  // MapThemes.util.stamp): a phone could not redraw every soldier's paths 60 times a second. Waving banners stay live.
+  const { stamp } = MapThemes.util;
+  const at = (ctx, x, y, key, box, draw) => { ctx.translate(x, y); stamp(ctx, key, box, draw); ctx.translate(-x, -y); };
+  // sizes in css px change smoothly as the camera zooms; snapping them keeps the number of sprites small
+  const snap = s => Math.round(s * 4) / 4;
+  function coinsS(ctx, x, y, s, k) {
+    s = snap(s);
+    const half = (k - 1) / 2 * s * 1.25 + s + 2;
+    at(ctx, x, y, 'coins|' + k + '|' + s, [-half, -s * 1.15 - 1.5, half * 2 + 1, s * 2.15 + 4], g => coins(g, 0, 0, s, k));
+  }
+  function crownS(ctx, x, y, s, fill, line) {
+    s = snap(s);
+    const m = Math.max(1, s * 0.16) + 1.5;
+    at(ctx, x, y, 'crown|' + s + '|' + (fill || '') + (line || ''), [-s - m, -s * 0.6 - m, s * 2 + m * 2, s * 1.05 + m * 2], g => crown(g, 0, 0, s, fill, line));
+  }
+  // a stable id per map, for sprites that depend on where a town stands (its houses are seeded per site)
+  const mapIds = new WeakMap();
+  let mapSeq = 0;
+  const mapId = map => { let id = mapIds.get(map); if (!id) mapIds.set(map, (id = ++mapSeq)); return id; };
 
   MapThemes.register({
     id: 'medieval',
@@ -463,12 +491,11 @@
       const F = showArmy ? formation(n) : null, depth = F ? F.depth * ua * F.sc : 0;
       const feet = 0.6 * R + depth * 0.3, ty = showArmy ? -0.42 * R - depth * 0.62 : 0.15 * R;
       ctx.save(); ctx.translate(0, ty);
-      const topY = this.drawTown(ctx, v, site, ut, P) + ty;
-      if (t.rich) mine(ctx, 11.5 * ut, -0.3 * ut, ut * 0.9);
+      const topY = this.town(ctx, v, site, ut, P, t.rich) + ty;
       ctx.restore();
       // a gold mine shows the three gold it pays
-      if (t.rich) coins(ctx, 11.5 * ut, ty - 9.5 * ut, Math.max(3.4, R * 0.27), 3);
-      if (isCap) { const cs = Math.max(5.5, R * 0.42); crown(ctx, 0, topY - cs * 0.8, cs); }
+      if (t.rich) coinsS(ctx, 11.5 * ut, ty - 9.5 * ut, Math.max(3.4, R * 0.27), 3);
+      if (isCap) { const cs = Math.max(5.5, R * 0.42); crownS(ctx, 0, topY - cs * 0.8, cs); }
       let bottom = ty + 3 * ut;
       if (showArmy) {
         const col = P ? P.color : '#8E8268', dark = P ? P.dark : '#5A4F3A';
@@ -482,8 +509,23 @@
       ctx.restore();
       site.bottom = bottom;
     },
-    // one soldier
+    // the town (drawTown) with its gold mine in front when it has one, stamped from the sprite cache when the theme
+    // gives the town's box. Returns the y of the town's highest point, in px.
+    town(ctx, v, site, u, P, withMine) {
+      const draw = (g, uu, vv) => { const top = this.drawTown(g, vv, site, uu, P); if (withMine) mine(g, 11.5 * uu, -0.3 * uu, uu * 0.9); return top; };
+      if (!this.townBox) return draw(ctx, u, v);
+      const key = [this.id, 'town', mapId(v.s.map), site.i, Math.min(3, site.fort || 0), site.isCap ? 1 : 0, P ? P.color + P.dark : '-', site.n > 0 ? 1 : 0, withMine ? 1 : 0].join('|');
+      ctx.scale(u, u);
+      // drawn still: the pennants on a stamped town don't wave (the army's banner does)
+      const top = stamp(ctx, key, this.townBox, g => draw(g, 1, Object.create(v, { rt: { value: 0 } })));
+      ctx.scale(1 / u, 1 / u);
+      return top * u;
+    },
+    // the box around a town and its mine drawn at u = 1 (towers, houses, pennant, mine and their shadows)
+    townBox: [-18, -22, 38, 28],
+    // one soldier, and the box around it at u = 1 (spear tip to shadow, shield to hand)
     figure(ctx, u, col, dark, opt) { soldier(ctx, u, col, dark, opt); },
+    figureBox: [-5.2, -16.2, 9.6, 18],
     // n soldiers in formation (see formation()), the front rank's feet on the origin, figures u units large;
     // opt: banner (a standard-bearer at the left), rim (shield rim color), bob(i) (lift figure i, for marching).
     // Returns the half width and the y of the back rank, in px.
@@ -496,9 +538,13 @@
         ctx.save(); ctx.translate(bx, -1.2 * bu); banner(ctx, bu, col, dark, v.rt, 20, 10); ctx.restore();
         half = Math.max(half, -bx + 1);
       }
+      // every figure of an army looks the same: draw it once, stamp it per soldier
+      const fb = this.figureBox, key = fb && [this.id, 'fig', col, dark, opt.rim || '', opt.noSpear ? 1 : 0].join('|');
+      const one = g => this.figure(g, 1, col, dark, opt);
       F.pts.forEach(([x, y, r], i) => {
         ctx.save(); ctx.translate(x * s, y * s - (opt.bob ? opt.bob(i) : 0));
-        this.figure(ctx, s * (1 - 0.035 * r), col, dark, opt);
+        const fu = s * (1 - 0.035 * r);
+        if (fb) { ctx.scale(fu, fu); stamp(ctx, key, fb, one); } else this.figure(ctx, fu, col, dark, opt);
         ctx.restore();
       });
       return { half, top: -F.depth * s - 13 * s };
@@ -690,5 +736,5 @@
       else MapThemes.get('classic').legendIcon.call(this, ctx, kind, s);
     },
   });
-  MapThemes.util.medieval = { soldier, banner, house, tower, wallRun, pennant, mine, plaque, formation, coins, turrets, SERIF };
+  MapThemes.util.medieval = { soldier, banner, house, tower, wallRun, pennant, mine, plaque, formation, coins, coinsS, crownS, turrets, SERIF };
 })();

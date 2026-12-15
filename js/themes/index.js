@@ -16,9 +16,12 @@
  * Hooks (v is the MapView; see "theme-facing API" in render.js). All are optional except in 'classic'.
  *   buildBase(g, v)          static art under the owner colors, drawn once per map and screen size
  *   buildTop(g, v)           optional static art over the owner colors
- *   drawWater(ctx, v)        every frame, world transform: animated sea (foam, ships)
+ *   drawWater(ctx, v)        every frame, world transform: animated sea (foam, ships), drawn over the ground
  *   paintOwner(ctx, v, i, p) fill territory i with ruler p's look (p < 0: neutral). A clip may be active.
- *   drawBorders(ctx, v)      every frame, world transform
+ *   paintOwnerOver(...)      optional, the same over the buildTop art
+ *   drawBorders(ctx, v)      world transform: borders between territories and realms
+ *     (paintOwner, paintOwnerOver and drawBorders are composed into the cached ground when land changes hands, not
+ *     every frame: they must not animate. v.px there gives lines as thick as they should look at that ground's zoom.)
  *   drawSite(ctx, v, site)   every frame, screen pixels: what stands on a territory (army, town, capital, mine, fort)
  *   drawLabel(ctx, v, site)  every frame after all sites: the territory name, when it should show
  *   drawArrow(ctx, v, a, k, planned)   an order arrow, k = 0..1 drawn in
@@ -27,6 +30,10 @@
  *   drawThinking(ctx, v, x, y, player, R)
  *   fx: { march, burst, float, ring, env } (ctx, v, f, k)  transient effects, k = 0..1
  *   legendIcon(ctx, kind, s) draw a legend icon ('army', 'capital', 'mine', 'alliance', 'militia', 'fort') in an s×s box
+ * Sprites: drawing a detailed little picture every frame is what slows phones down. Stamp it instead with
+ * MapThemes.util.stamp(ctx, key, box, draw), which draws it once into a bitmap and copies that afterwards. Medieval
+ * stamps its towns and soldiers this way; a theme that extends it and redraws figure() or drawTown() gives the box
+ * around its drawing at u = 1 as figureBox / townBox ([x, y, w, h]), or it is drawn directly every frame.
  * Settings: layerScale (1 = layers at screen resolution; omit for extra resolution when zoomed), backdrop (color behind
  * everything), palette.neutral, dim / dimAlpha (the wash over everyone but the ruler in the spotlight, default '#060C1A' at
  * 0.5), fonts (CSS font strings to preload), css (CSS variables set on <body>).
@@ -52,6 +59,10 @@
     th.fx = Object.assign({}, parent && parent.fx, def.fx);
     th.css = Object.assign({}, parent && parent.css, def.css);
     th.fonts = def.fonts || (parent && parent.fonts) || [];
+    // a sprite's box belongs to the drawing it bounds: a theme that redraws a figure or town without giving its
+    // new box draws it directly every frame instead of stamping it from a cache with the parent's (wrong) box
+    if (def.figure && !('figureBox' in def)) th.figureBox = null;
+    if (def.drawTown && !('townBox' in def)) th.townBox = null;
     resolved.set(id, th);
     return th;
   }
@@ -136,6 +147,45 @@
     ctx.beginPath(); ctx.ellipse(s * 0.29, 0, s * 0.4, s * 0.24, 0, 0, TAU); ctx.stroke();
   }
 
-  MapThemes.util = { TAU, ease, easeIO, hexToRgb, rgba, mix, shade, roundRect, mulberry, polyline, smoothClosed, smoothOpen, grain, crown, coin, chainLinks };
+  // Stamp a cached bitmap of a drawing instead of drawing its paths again. Detailed little pictures (a soldier, a
+  // town, a coin) cost dozens of paths and gradients each; a phone can't redraw hundreds of them every frame, but
+  // copying a bitmap is nearly free. draw(g) draws in local units inside box = [x0, y0, w, h] (anything outside
+  // is cut off), and key must name everything the drawing depends on. The bitmap is rendered at the context's
+  // current scale (in steps of ~4%) and snapped to whole device pixels so it stays crisp. Rotated or skewed
+  // contexts, and browsers without getTransform, just draw directly. Returns what draw returned (kept with the bitmap).
+  // While the camera zooms, stamp.coarse is on: sizes then go in steps of ~19%, drawn a little large and shrunk, so a
+  // zoom renders a few sprites instead of new ones every frame; at rest they are redrawn once at their exact size.
+  const sprites = new Map();
+  const FINE = 16, COARSE = 4; // scale steps per doubling
+  const bucket = s => (stamp.coarse ? Math.pow(2, Math.ceil(Math.log2(s) * COARSE - 1e-9) / COARSE) : Math.pow(2, Math.round(Math.log2(s) * FINE) / FINE));
+  function stamp(ctx, key, box, draw) {
+    const m = ctx.getTransform ? ctx.getTransform() : null;
+    if (!m || m.b || m.c || m.a <= 0 || m.d <= 0 || typeof document === 'undefined') return draw(ctx);
+    const [x0, y0, w, h] = box;
+    const q = bucket(m.a), qy = bucket(m.d);
+    const id = key + '@' + q + ',' + qy;
+    let c = sprites.get(id);
+    if (!c) {
+      if (sprites.size > 1500) sprites.clear();
+      c = document.createElement('canvas');
+      c.width = Math.max(1, Math.ceil(w * q) + 2); c.height = Math.max(1, Math.ceil(h * qy) + 2);
+      const g = c.getContext('2d');
+      g.setTransform(q, 0, 0, qy, 1 - x0 * q, 1 - y0 * qy);
+      g.lineJoin = 'round'; g.lineCap = 'round';
+      c.result = draw(g);
+      sprites.set(id, c);
+    }
+    const sx = m.a / q, sy = m.d / qy;
+    const X = Math.round(m.a * x0 + m.e - sx), Y = Math.round(m.d * y0 + m.f - sy);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(c, X, Y, Math.round(c.width * sx), Math.round(c.height * sy));
+    ctx.setTransform(m.a, m.b, m.c, m.d, m.e, m.f);
+    return c.result;
+  }
+  stamp.coarse = false;
+  stamp.clear = () => sprites.clear();
+  stamp.size = () => sprites.size;
+
+  MapThemes.util = { TAU, ease, easeIO, hexToRgb, rgba, mix, shade, roundRect, mulberry, polyline, smoothClosed, smoothOpen, grain, crown, coin, chainLinks, stamp };
   window.MapThemes = MapThemes;
 })();

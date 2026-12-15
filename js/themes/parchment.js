@@ -222,10 +222,10 @@
       const F = showArmy ? M.formation(n) : null, depth = F ? F.depth * ua * F.sc : 0;
       const feet = 0.55 * R + depth * 0.3, ty = showArmy ? -0.42 * R - depth * 0.62 : 0.15 * R;
       ctx.save(); ctx.translate(0, ty);
-      const topY = this.drawTown(ctx, v, site, u, P) + ty;
+      const topY = this.town(ctx, v, site, u, P, false) + ty;
       ctx.restore();
-      if (t.rich) M.coins(ctx, 11 * u, ty - 4 * u, Math.max(3.4, R * 0.27), 3);
-      if (isCap) { const cs = Math.max(5.5, R * 0.42); crown(ctx, 0, topY - cs * 0.8, cs, '#E9B949', INK); }
+      if (t.rich) M.coinsS(ctx, 11 * u, ty - 4 * u, Math.max(3.4, R * 0.27), 3);
+      if (isCap) { const cs = Math.max(5.5, R * 0.42); M.crownS(ctx, 0, topY - cs * 0.8, cs, '#E9B949', INK); }
       let bottom = ty + 3 * u;
       if (showArmy) {
         ctx.save(); ctx.translate(0, feet);
@@ -238,7 +238,8 @@
       ctx.restore();
       site.bottom = bottom;
     },
-    // a painted wooden army piece, like the ones pushed around a campaign map
+    // a painted wooden army piece, like the ones pushed around a campaign map; its box at u = 1
+    figureBox: [-3.2, -11, 7.2, 12.6],
     figure(ctx, u, col, dark) {
       ctx.fillStyle = 'rgba(50,32,14,0.32)'; ellipse(ctx, 0.7 * u, 0.25 * u, 2.9 * u, 1.05 * u); ctx.fill();
       ctx.lineWidth = 0.5 * u; ctx.strokeStyle = rgba(INK, 0.9);

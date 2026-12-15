@@ -405,7 +405,9 @@
     const score = t => {
       const ds = distance.map(d => d[t.id]);
       const reach = ds.filter(d => d <= 1).length, near = ds.filter(d => d <= 2).length;
-      return 10 * Math.min(2, reach) + 2 * reach + near - (recent.has(t.id) ? 5 : 0) - (s.own[t.id] >= 0 ? 1 : 0);
+      // In a duel, a two-step race for both is better than a free score beside one capital.
+      const race = distance.length === 2 && ds.every(d => d <= due - s.round + 1) ? 20 : 0;
+      return race + 10 * Math.min(2, reach) + 2 * reach + near - (recent.has(t.id) ? 5 : 0) - (s.own[t.id] >= 0 ? 1 : 0);
     };
     const scores = sites.map(score), best = Math.max(...scores);
     const tid = makeRng(hashStr(`${s.seed}:beacon:${s.round}`)).pick(sites.filter((t, i) => scores[i] === best)).id;
@@ -559,7 +561,8 @@
       const key = m.pid + ':' + m.target;
       if (pairs.has(key)) continue;
       pairs.add(key);
-      if (s.allied[m.pid][m.target]) {
+      // Both sides can betray the same pact simultaneously, regardless of seat order.
+      if (chron.before.allied[m.pid][m.target]) {
         s.allied[m.pid][m.target] = s.allied[m.target][m.pid] = false;
         s.players[m.pid].stats.betrayals++;
         s.players[m.target].stats.betrayed++;
@@ -881,6 +884,7 @@
       'Respond with JSON exactly like:',
       '{"public": "one message everyone sees", "public_truth": "honest", "private": [{"to": "P2", "text": "a message only P2 sees", "truth": "honest"}], "ally": ["P3"], "break": [], "plan": "short private note to yourself about your strategy this round"}',
       'private: 0-2 messages. ally: rulers you offer (or accept) an alliance. break: allies you openly drop.',
+      s.players.filter(q => q.alive).length === 2 ? 'HEAD TO HEAD: Both of you hear the other before committing orders. Address your opponent by name. Make a specific offer, demand, threat or feint about the map. From round two, respond to what they actually said or did. Do not repeat a public line in private.' : null,
       'truth / public_truth: your private label for that message (the other rulers never see it): "honest" if you mean it, "bluff" if it is a threat or claim you may not follow through on, "lie" if you intend the opposite of what it says.',
       'For plan, give a concrete target and a trade-off in 15 words or less. Use territory and ruler names.',
     ].filter(x => x !== null).join('\n');
@@ -917,7 +921,7 @@
       `YOUR TREASURY: ${p.gold} gold. Soldiers cost ${SOLDIER_COST} each, a fort level costs ${FORT_COST}, ${next}. Your attack strength is ${attackStrength(s, pid)} per soldier.`,
       '',
       `Spend (optional) and give up to ${MAX_MOVES} moves. Soldiers you recruit can move this same round. Respond with JSON exactly like:`,
-      '{"thought": "summarize your tactical choice and its risk in 15 words or less", "double": false, "forge": false, "fortify": ["T2"], "recruit": [{"at": "T4", "soldiers": 6}], "moves": [{"from": "T4", "to": "T7", "troops": 9}]}',
+      '{"thought": "a 15-word tactical summary: how are you responding to a rival’s move or offer?", "double": false, "forge": false, "fortify": ["T2"], "recruit": [{"at": "T4", "soldiers": 6}], "moves": [{"from": "T4", "to": "T7", "troops": 9}]}',
       canDouble(s, pid) ? `double: true to risk your only token for +${s.beacon.value * 2} instead of +${s.beacon.value} if you score the Beacon this round.` : 'double: must be false this round.',
       `forge: true to buy the next weapons level. fortify: territories to raise one fort level each. recruit: where to place new soldiers (up to ${MAX_BUILDS} territories). Unspent gold is saved.`,
     ].filter(x => x !== '').join('\n');

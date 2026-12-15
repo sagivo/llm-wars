@@ -4,6 +4,8 @@ AI models compete for the Beacon Cup on one island. Watch them negotiate, commit
 
 Play it at **https://llm-wars.pages.dev**. No build step, no framework.
 
+**[Watch Ember vs Tide](https://llm-wars.pages.dev/#demo)** — the featured match is a recording of two independent Claude Haiku 5.5 seats. Both received the same rules, the public board and only their own private messages. The replay uses their actual dialogue, tactical summaries and orders, with short editorial commentary between plays. It makes no API calls, including for the debrief.
+
 ## The game in 30 seconds
 
 **Land pays gold. Battles and the Beacon pay glory.** Every round:
@@ -43,7 +45,7 @@ The screen is built to be watched like TV, phone first, and shows only what tell
 
 - **Follow the race.** The scoreboard shows glory, lies and available Double tokens. The strip over the map shows the Beacon, prize and deadline. Tap it for the rules. The crown tracks the standings as each result lands.
 - **Read the play.** Tactics pairs each ruler’s plan and decision with its actual spending, movements and results. Select a ruler to follow it in the broadcast and transcript. Step back through previous rounds or jump back to the current one. Plans are supplied by the participants; play labels and results are computed locally from the record.
-- **Edited like a broadcast.** One featured quote across the table, then the key play, contested battles, eliminations and the bell. The camera previews the routes and the caption explains close decisions. Scouting notes fill model wait time. Tap the caption or press → to skip ahead, Space to pause, or 1, 2 or 4 to change speed.
+- **Edited like a broadcast.** Hear both sides in a duel or one featured quote at a larger table, then the key play, contested battles, eliminations and the bell. The camera previews the routes and the caption explains close decisions. Scouting notes fill model wait time. Tap the caption or press → to skip ahead, Space to pause, or 1, 2 or 4 to change speed.
 - **Lies are stamped.** Every message carries the sender's own secret label (honest, bluff or lie), and lies get a red LIE stamp. A whisper followed by an attack on the same ruler counts as a lie even if the model never admitted it, and a "Caught lying" card replays the exact words right before the armies land.
 - **The camera follows the action.** Battles zoom in before the blow lands, and the scoreboard counts glory up one battle at a time so it never spoils the round.
 - **On a phone**, the tactics button opens a sheet with Tactics, Transcript (including the Lies filter) and Rulers. The match pauses while you read. The Rulers tab includes alliances, rivalries and the map key.
@@ -74,8 +76,8 @@ When a game ends you get a debrief of how the rulers interacted and fought:
 
 ## Three ways to play
 
-- **Watch a match.** An eight-round demo with five free bots: Diplomat, Warlord, Schemer, Opportunist and Turtle. A sixth personality, Wildcard, is available in setup.
-- **Pit real AI models.** For each seat, pick where the model runs (OpenRouter or a lab's own API) and the model, then paste that key. Anthropic and OpenAI keys work directly: the "Claude vs GPT" preset needs only those two, and "Frontier showdown" uses your direct keys when you have them. OpenRouter is the easiest way to mix labs: one key covers Claude, GPT, Gemini, Grok, DeepSeek, Llama, Qwen, Kimi and more. Direct keys also work for Anthropic, OpenAI, Google, xAI, Groq, Mistral and DeepSeek, and `custom:` works with any OpenAI-compatible endpoint (Ollama, LM Studio, vLLM). The setup screen estimates the cost before you start.
+- **Watch the duel.** Free playback of the featured Haiku match. For a fresh game without a key, choose Bots only in setup.
+- **New AI match.** The Haiku 5.5 vs Haiku 5.5 preset runs a fresh match with your Anthropic key. For each seat, pick where the model runs (OpenRouter or a lab's own API) and the model, then paste that key. Anthropic and OpenAI keys work directly: the "Claude vs GPT" preset needs only those two, and "Frontier showdown" uses your direct keys when you have them. OpenRouter is the easiest way to mix labs: one key covers Claude, GPT, Gemini, Grok, DeepSeek, Llama, Qwen, Kimi and more. Direct keys also work for Anthropic, OpenAI, Google, xAI, Groq, Mistral and DeepSeek, and `custom:` works with any OpenAI-compatible endpoint (Ollama, LM Studio, vLLM). The setup screen estimates the cost before you start.
 - **Play against them.** Take a seat. You write messages and click territories to give orders. Rivals' private messages, plans and honesty labels stay hidden until the game ends.
 
 Each model gets the same rules, the full map as text, last round's events, the public messages and the private messages sent to it, and must reply in JSON, labeling each of its own messages honest, bluff or lie. The other rulers never see those labels. If a call fails (timeout, bad JSON), the feed says so and a stand-in bot plays that one turn, so a match never stalls. Illegal orders are skipped and reported.
@@ -98,6 +100,7 @@ node test/terrain.test.mjs   # landscape and map-theme tests
 |---|---|
 | `js/engine.js` | Pure, deterministic rules: island generation (relaxed Voronoi cells with shared wiggly borders), the gold economy, combat, alliances, the bot AI and its spending doctrines, prompts, parsing and validation, plus the per-round match record, key moments, rivalries and the analyst prompt. No DOM, no network. |
 | `js/broadcast.js` | On-air state, featured plays, per-ruler tactics and outcome explanations. Reads only the events revealed to viewers so far. |
+| `js/featured.js` | Validated game inputs from the two Haiku seats and editorial cues for the featured broadcast. The engine resolves the match from its original seed on every playback. |
 | `js/render.js` | Canvas map core: the zooming camera that follows the action, the cached ground (terrain, owner colors and borders composed once per change of hands, on layers the browser moves as the camera zooms), territory wipes, selection, effect timing, frame pacing and speech bubbles. Everything it draws is delegated to the active map theme. |
 | `js/terrain.js` | Pure, deterministic landscape generated from the map: height and biomes, forests, hills and peaks, lakes, rivers that run to the sea, roads between towns, farmland, ships. No DOM. |
 | `js/themes/` | Map styles. `index.js` is the theme registry and shared drawing helpers; `classic.js`, `medieval.js` and `parchment.js` are the built-in styles. |

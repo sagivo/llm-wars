@@ -37,12 +37,12 @@
   const Beat = { on: false, t0: 0, ms: 1, waiter: null, seq: 0, bar: null };
   const words = x => (String(x || '').replace(/<[^>]+>/g, ' ').match(/\S+/g) || []).length;
   function readMs(b) {
-    if (b.ms) return App.background ? b.ms * 0.35 : b.ms;
+    if (b.ms) return b.ms;
     const imp = b.imp || 2;
     const n = words(b.title) + words(b.text) + words(b.quote) + (b.rows || []).reduce((a, r) => a + words(r) * 0.5, 0);
     let ms = (1300 + n * 260) * (imp === 1 ? 0.85 : imp === 3 ? 1.2 : 1);
     ms = Math.max(imp === 1 ? 2200 : 2800, Math.min(imp === 1 ? 7000 : 14000, ms));
-    return App.background ? ms * 0.35 : ms;
+    return ms;
   }
   function linger(ms) {
     const tk = App.token;
@@ -85,7 +85,10 @@
     else head = `<span class="nw-kick">${icon(b.icon || 'flag')}${esc(b.kicker || '')}</span>`;
     if (quote && App.talks[b.pid]?.auto) head += '<span class="t-tag">stand-in</span>';
     const right = st ? `<span class="stamp ${st.cls}">${icon(st.ic)}${st.label}</span>` : b.right ? `<span class="nw-right">${b.right}</span>` : '';
-    const body = quote ? `<div class="nw-quote">${esc(b.text)}</div>`
+    const body = b.exchange ? b.exchange.map(m => {
+      const ruler = g.players[m.pid], stamp = STAMP[m.truth];
+      return `<div class="soundbite" style="--pc:${ruler.color}"><div>${crest(ruler)}${pnn(ruler)}${icon(m.to >= 0 ? 'lock' : 'megaphone')}${stamp ? `<span class="truth ${stamp.cls}">${stamp.label}</span>` : ''}</div><q>${esc(m.clip)}</q></div>`;
+    }).join('') : quote ? `<div class="nw-quote">${esc(b.text)}</div>`
       : `${b.title ? `<div class="nw-title">${b.title}</div>` : ''}${b.text ? `<div class="nw-text">${esc(b.text)}</div>` : ''}${b.quote ? `<div class="nw-quote sm">${esc(b.quote)}</div>` : ''}${b.rows && b.rows.length ? `<div class="nw-rows${b.cols ? ' cols' : ''}">${b.rows.join('')}</div>` : ''}`;
     el.innerHTML = `<div class="now-card k-${b.kind || 'event'} imp-${b.imp || 2}${b.tone ? ' tone-' + b.tone : ''}${st ? ' t-' + st.cls : ''}">
       <div class="nw-head">${head}${right}</div>
@@ -198,9 +201,9 @@
 
   // ───────────── setup ─────────────
   function demoSetup() {
-    const order = E.BOT_PERSONAS.slice();
-    const seats = [0, 1, 2, 3, 4].map(i => ({ kind: 'bot', persona: order[i] }));
-    return { seats, rounds: 8, size: 'normal' };
+    const recording = window.FeaturedMatch;
+    const seats = recording.names.map(() => ({ kind: 'llm', model: recording.model }));
+    return { seats, rounds: recording.maxRounds, recording };
   }
   function savedSetup() { return LLM.store.get('setup', null); }
 
@@ -213,25 +216,28 @@
     Clock.paused = false; syncPlayBtn();
     if (opts.speed) setSpeed(opts.speed);
     App.setup = setup;
+    App.recording = setup.recording;
     App.background = !!opts.background;
+    const mirror = setup.seats.length === 2 && setup.seats.every(s => s.kind === 'llm' && s.model === setup.seats[0].model);
+    App.mirror = mirror;
     const used = {};
     const players = setup.seats.map((s, i) => {
       let name = s.kind === 'human' ? 'You' : s.kind === 'bot' ? E.BOT_NAMES[i] : prettyModel(s.model);
+      if (mirror) name = (App.recording || window.FeaturedMatch).names[i];
       used[name] = (used[name] || 0) + 1;
       if (used[name] > 1) name += ' ' + ['', '', 'II', 'III', 'IV', 'V', 'VI'][used[name]];
       return { name, kind: s.kind, model: s.kind === 'llm' ? s.model : null, persona: s.kind === 'bot' ? s.persona : s.kind === 'llm' ? 'opportunist' : null };
     });
     const P = players.length;
     const per = setup.size === 'small' ? 3 : setup.size === 'large' ? 5 : 4;
-    const seed = opts.seed || (Math.random() * 2 ** 31) >>> 0;
-    const g = E.createGame({ seed, players, maxRounds: setup.rounds || 12, territories: P * per + (P === 2 ? 6 : 2) });
+    const seed = App.recording?.seed || opts.seed || (Math.random() * 2 ** 31) >>> 0;
+    const g = E.createGame({ seed, players, maxRounds: setup.rounds || 12, territories: App.recording?.territories || P * per + (P === 2 ? 6 : 2) });
     App.g = g;
     App.usage = {}; App.fumbled = {}; App.analysis = null; App.lastPlan = {}; App.lastQuote = {}; App.thinking.clear();
     Beat.on = false; Beat.seq++; Beat.waiter = null; App.status = {}; App.speaking = new Set(); App.shownAllied = null; App.board = null;
     App.talks = {}; App.review = null; App.round = 1; App.deskIndex = 0; App.deskAt = 0;
     document.body.classList.toggle('at-home', App.background);
-    App.mv.opts.overview = App.background;
-    if (App.background) $('#lineup').innerHTML = g.players.map(p => `<span>${crest(p)}${esc(p.name)}</span>`).join('');
+    if (App.background) $('#lineup').innerHTML = g.players.map(p => `<span>${crest(p)}<b>${esc(p.name)}</b><small>${esc(prettyModel(p.model))}</small></span>`).join('<i>VS</i>');
     $('#now').innerHTML = '';
     App.humanPid = g.players.findIndex(p => p.kind === 'human');
     closeSheet(); $('.side.right').classList.remove('composing');
@@ -250,11 +256,15 @@
     $('#composer').hidden = true; $('#orders-bar').hidden = true; $('#picker').hidden = true;
     $('#round-of').textContent = '/ ' + g.maxRounds;
     $('#share-goal').textContent = `First to ${g.gloryGoal} glory`;
-    $('#cost').hidden = !g.players.some(p => p.kind === 'llm');
+    $('#cost').hidden = !!App.recording || !g.players.some(p => p.kind === 'llm');
     updateCost();
     setPhase('talk');
     renderPlayers();
     caption('', '');
+    if (App.background) {
+      // Keep the opening island on the cover; never preview the winner or advance a recording.
+      E.beginRound(g); App.mv.mark([g.beacon.tid], '#60f0df'); return;
+    }
     runMatch(tk).catch(e => {
       if (e instanceof Cancel) return;
       console.error(e);
@@ -304,6 +314,7 @@
     App.shownAllied = g.allied.map(r => r.slice());
     mv.view.allied = App.shownAllied;
     const tev = E.applyTalk(g, talks);
+    renderPlayers();
     const orders = {}, notes = {};
     const ordersFor = p => getOrders(p.id, tk).then(o => {
       guard(tk);
@@ -356,7 +367,7 @@
         text: `${double ? 'A Double' : 'The Beacon'} is worth +${double ? value * 2 : value}. They still need a clear lead at the bell.`,
         marks: [tid], pids: [matchPoint.id], focus: null, ms: 3800 };
     }
-    const kicker = g.round === 1 ? `First to ${g.gloryGoal} glory` : final ? 'Final round' : `Round ${g.round} · ${scoring ? 'Scoring round' : 'New Beacon'}`;
+    const kicker = g.round === 1 ? `${App.recording ? 'Haiku 5.5 replay · ' : ''}First to ${g.gloryGoal} glory` : final ? 'Final round' : `Round ${g.round} · ${scoring ? 'Scoring round' : 'New Beacon'}`;
     const title = holder ? `${pnn(holder)} controls ${town}` : `The race for ${town}`;
     const text = scoring ? `Hold it for +${value} glory now. ${reach.some(p => p.double) ? `A Double is worth +${2 * value} or nothing.` : 'The prize goes to the last force standing here.'}`
       : g.round === 1 ? `Hold the diamond at the end of round ${due} for +${value} glory. No building there.`
@@ -385,6 +396,7 @@
   }
   async function getTalk(pid, tk) {
     const g = App.g, p = g.players[pid];
+    if (App.recording) return App.recording.rounds[g.round - 1].talk[pid];
     if (p.kind === 'human') return humanTalk(pid, tk);
     if (p.kind === 'bot') {
       setThinking(pid, true);
@@ -396,6 +408,7 @@
   }
   async function getOrders(pid, tk) {
     const g = App.g, p = g.players[pid];
+    if (App.recording) return App.recording.rounds[g.round - 1].orders[pid];
     if (p.kind === 'human') return humanOrders(pid, tk);
     if (p.kind === 'bot') {
       setThinking(pid, true);
@@ -456,17 +469,31 @@
     if (t.public) App.lastQuote[pid] = t.public;
     renderTactics();
   }
-  // One quote across the whole table. Prefer a lie, the objective or a ruler the viewer follows.
+  // The recorded duel cuts between exact, simultaneous offers. Live duels air both
+  // voices; at a larger table take the best quote across all the rulers.
   async function revealTalk(tev, tk) {
     const g = App.g, fair = App.humanPid >= 0, town = g.map.terr[g.beacon.tid].name;
+    const clips = App.recording?.coverage[g.round - 1].clips;
+    if (clips) {
+      const exchange = clips.map((clip, pid) => ({ ...tev.find(e => e.pid === pid && e.text?.includes(clip)), clip }));
+      const marks = g.map.terr.filter(t => clips.some(clip => clip.includes(t.name) || new RegExp(`\\bT${t.id + 1}\\b`).test(clip))).map(t => t.id);
+      for (const m of exchange) if (m.to >= 0) App.mv.envelope(g.players[m.pid].capital, g.players[m.to].capital, g.players[m.pid].color, 1100, true);
+      await beat({ kind: 'exchange', icon: 'chat', kicker: 'Across the table', exchange, pids: [0, 1], marks, focus: null,
+        ms: Math.max(5200, words(clips.join(' ')) * 220 + 1300) });
+      guard(tk); return;
+    }
     const interest = m => (m.pid === App.follow ? 12 : 0) + (!fair && m.truth === 'lie' ? 8 : !fair && m.truth === 'bluff' ? 4 : 0)
       + (m.text.includes(town) || /beacon/i.test(m.text) ? 5 : 0) + (m.to === App.humanPid ? 4 : 0) + (m.to >= 0 ? 1 : 0);
-    const [m] = tev.filter(e => e.type === 'say' || (e.type === 'whisper' && !isSecret(e.pid, e.to))).sort((a, b) => interest(b) - interest(a));
-    if (!m || (!interest(m) && !fair)) return;
-    const { pid, to, text } = m;
-    if (to >= 0) App.mv.envelope(g.players[pid].capital, g.players[to].capital, g.players[pid].color, 950, true);
-    await beat({ kind: to >= 0 ? 'dm' : 'say', pid, to, text, truth: fair ? '' : m.truth, imp: 1, spot: { pid, to: to >= 0 ? [to] : [] } });
-    guard(tk);
+    const lines = tev.filter(e => e.type === 'say' || (e.type === 'whisper' && !isSecret(e.pid, e.to))).sort((a, b) => interest(b) - interest(a));
+    const duel = g.players.filter(p => p.alive).length === 2 && !fair;
+    const selected = duel ? lines.filter((m, i) => lines.findIndex(x => x.pid === m.pid) === i) : lines.slice(0, 1);
+    for (const m of selected) {
+      if (!duel && !interest(m) && !fair) continue;
+      const { pid, to, text } = m;
+      if (to >= 0) App.mv.envelope(g.players[pid].capital, g.players[to].capital, g.players[pid].color, 950, true);
+      await beat({ kind: to >= 0 ? 'dm' : 'say', pid, to, text, truth: fair ? '' : m.truth, imp: 1, spot: { pid, to: to >= 0 ? [to] : [] } });
+      guard(tk);
+    }
   }
   async function revealDiplomacy(tev, tk) {
     const g = App.g, mv = App.mv;
@@ -528,7 +555,14 @@
     renderPlayers();
     const current = g.chronicle.at(-1);
     const play = B.matchup(g, current, App.follow);
-    if (play) {
+    const desk = App.recording?.coverage[g.round - 1];
+    if (desk) {
+      const sites = [...new Set(moves.flatMap(m => [m.from, m.to]))];
+      const marks = [...new Set(moves.map(m => m.to).concat(g.beacon.tid))];
+      for (const m of moves) mv.arrow(m, g.players[m.pid].color, 550);
+      await beat({ kind: 'event', kicker: 'Tactics desk', icon: 'brain', title: esc(desk.title), text: desk.read,
+        marks, focus: sites.length && sites.length <= 3 ? sites : null, pids: [0, 1], ms: 2000 + words(desk.read) * 215 });
+    } else if (play) {
       const focus = [play.t, ...play.incoming.map(m => m.from)];
       for (const m of play.incoming) mv.arrow(m, g.players[m.pid].color, 550);
       const pid = play.featured, decision = current.notes[pid];
@@ -561,6 +595,18 @@
       if (x.betrayal) feedBig('betrayal', 'dagger', 'Betrayal', `${pn(a)} ${vb(a, 'attacks')} ${vb(a, 'its')} own ally ${pn(b)} at ${esc(g.map.terr[tid].name)}`);
       else if (lie) feedBig('betrayal caught', 'mask', 'Caught lying', `${pn(a)} told ${pn(b)} “${esc(lie.text)}”, then ${vb(a, 'attacks')} ${pn(b)} at ${esc(g.map.terr[tid].name)}`);
       if (!x.betrayal && !lie) continue; // a warning carried out is honest
+      const reverse = pairs.get(`${x.victim}:${x.pid}`);
+      if (x.betrayal && reverse?.betrayal) {
+        if (x.pid < x.victim) continue;
+        const targets = [tid, reverse.tid];
+        mv.clearArrows();
+        for (const m of moves) if ((m.pid === a.id && m.target === b.id) || (m.pid === b.id && m.target === a.id)) mv.arrow(m, g.players[m.pid].color, 400);
+        renderPlayers();
+        await beat({ kind: 'event', tone: 'red', icon: 'dagger', kicker: 'Mutual betrayal', title: `${pnn(a)} and ${pnn(b)} both break the pact`,
+          text: `${a.name} goes for ${g.map.terr[tid].name}. ${b.name} strikes ${g.map.terr[reverse.tid].name} in the same turn.`,
+          focus: targets, marks: targets, markColor: '#FF5A66', pids: [a.id, b.id], ms: 4500 });
+        guard(tk); continue;
+      }
       const said = lie || null;
       mv.shakeIt(x.betrayal ? 10 : 6); mv.ring(tid, '#FF5A66');
       await beat({
@@ -746,7 +792,6 @@
     await beat({ kind: 'event', imp: 3, tone: 'gold', icon: 'crown', kicker: 'Victory', title: `${pnn(p)} wins`, right: liar && liar[1] && liesShown() ? `${icon('mask')}${esc(liar[0].name)} lied most` : '', marks: [p.capital], pids: [p.id], ms: 4200 });
     await bn;
     guard(tk);
-    if (App.background) { await wait(2500); startMatch(demoSetup(), { background: true, speed: 2 }); return; }
     showVictory();
   }
   function reasonText(g, w) {
@@ -760,7 +805,7 @@
   // When a watched game ends you get a debrief built from the record (momentum, rivalries, key moves, a replay on the map),
   // plus an AI analyst's write-up when you have a key (settings.analystModel, else the first provider with a key).
   async function startAnalysis(tk) {
-    const g = App.g, ref = LLM.analystRef();
+    const g = App.g, ref = App.recording ? null : LLM.analystRef();
     const a = App.analysis = { status: ref ? 'loading' : 'off', ref, data: null, error: '' };
     renderAnalysis();
     if (!ref) { feedBig('insight', 'spark', 'Game analysis', `See how the game turned: momentum, rivalries and a replay of the key moves. <button class="an-open" data-act="debrief">Open it</button>`); return; }
@@ -1399,7 +1444,7 @@
   function scoreRow(p, rank, ctx) {
     const g = visible(), id = p.id, delta = p.glory - (g.history[App.round - 2]?.glory[id] || 0);
     const lies = liesShown() ? E.liesOf(g, id) : 0;
-    const desc = p.kind === 'llm' ? 'AI model' : subtitle(p);
+    const desc = p.kind === 'llm' ? prettyModel(p.model) : subtitle(p);
     const status = !p.alive ? `Out · R${p.out.round}` : App.fumbled[id] ? `${App.fumbled[id]} failed calls` : desc;
     return `<button class="score-row${p.alive ? '' : ' out'}" data-pid="${id}" style="--pc:${p.color}" aria-pressed="${App.follow === id}" title="Follow ${esc(p.name)} in Tactics">
       <span class="rank">${id === ctx.leader ? icon('crown') : rank + 1}</span>${crest(p)}
@@ -1408,6 +1453,18 @@
       <span class="progress"><i style="width:${Math.min(100, 100 * p.glory / g.gloryGoal)}%"></i></span>
       ${p.alive ? `<span class="score-stats"><span title="Soldiers">${icon('swords')}${ctx.tt[id]}</span><span title="Income each round">${icon('coin')}+${E.incomeOf(g, id)}</span>${lies ? `<span title="Lies">${icon('mask')}${lies}</span>` : ''}<span class="token${p.double ? '' : ' spent'}" title="Double token ${p.double ? 'ready' : 'used'}">2×</span></span>` : ''}
     </button>`;
+  }
+  function headToHead(g, ctx) {
+    const rows = [
+      ['Soldiers', p => ctx.tt[p.id]], ['Land', p => ctx.lc[p.id]],
+      ['Income', p => E.incomeOf(g, p.id)], ['Gold saved', p => p.gold],
+      ['Attack level', p => p.weapons], ['Fort levels', p => E.fortCount(g, p.id)],
+    ];
+    const [a, b] = g.players;
+    return `<div class="duel-stats"><div class="duel-head">${pnn(a)}<span>Head to head</span>${pnn(b)}</div>${rows.map(([label, get]) => {
+      const x = get(a), y = get(b), max = Math.max(x, y, 1);
+      return `<div class="duel-stat"><b>${x}</b><div><i style="width:${100 * x / max}%;background:${a.color}"></i></div><span>${label}</span><div><i style="width:${100 * y / max}%;background:${b.color}"></i></div><b>${y}</b></div>`;
+    }).join('')}</div>`;
   }
   function renderBeacon(g) {
     const el = $('#beacon-strip');
@@ -1427,7 +1484,7 @@
     const order = E.rankings(g);
     const leader = g.round > 1 || g.players[order[0]].glory ? order[0] : -1;
     const ctx = { lc, tt, leader, allied: App.shownAllied || g.allied };
-    $('#players').innerHTML = order.map((id, i) => scoreRow(g.players[id], i, ctx)).join('');
+    $('#players').innerHTML = order.map((id, i) => scoreRow(g.players[id], i, ctx)).join('') + (g.players.length === 2 ? headToHead(g, ctx) : '');
     const bar = $('#share-bar');
     const neutralCount = g.own.filter(o => o < 0).length;
     $('#land-total').textContent = `${N - neutralCount} / ${N}`;
@@ -1449,7 +1506,7 @@
       const lies = liesShown() ? E.liesOf(g, p.id) : 0;
       const gl = p.glory;
       return `<button class="chip${p.alive ? '' : ' out'}${p.id === ctx.leader ? ' lead' : ''}${App.speaking.has(p.id) ? ' on' : ''}${App.thinking.has(p.id) ? ' think' : ''}" data-pid="${p.id}" style="--pc:${p.color}" aria-label="${esc(p.name)}: ${gl} glory${lies ? `, ${lies} lies` : ''}">
-        ${p.id === ctx.leader ? `<svg class="ch-crown"><use href="#i-crown"/></svg>` : ''}<span class="ch-nm">${esc(p.name)}</span>
+        ${p.id === ctx.leader ? `<svg class="ch-crown"><use href="#i-crown"/></svg>` : ''}<span class="ch-nm">${esc(p.name)}${App.mirror ? ` · ${esc(prettyModel(p.model))}` : ''}</span>
         <span class="ch-st">${p.alive ? `<span class="g">${icon('trophy')}${gl}</span>${p.double ? '<span class="token">2×</span>' : ''}${lies ? `<span class="l">${icon('mask')}${lies}</span>` : ''}` : '<span class="x">out</span>'}</span>
       </button>`;
     }).join('');
@@ -1469,10 +1526,11 @@
       const auto = c ? c.talkStandIn.includes(id) : t?.auto;
       const double = c?.events.some(e => e.type === 'double' && e.pid === id);
       const quote = (k, text, fallback) => text ? `<p><small>${k}${fallback ? ' · stand-in' : ''}</small> “${esc(text)}”</p>` : '';
-      const comment = show ? quote('Plan', plan, auto) + (note?.thought !== plan ? quote('Decision', note?.thought, note?.auto) : '') : '';
+      const line = show && g.players.length === 2 && c?.talk.find(e => e.pid === id && e.type === 'whisper');
+      const comment = show ? (line ? quote('Whisper', line.text, auto) : '') + quote('Plan', plan, auto) + (note?.thought !== plan ? quote('Decision', note?.thought, note?.auto) : '') : '';
       const waiting = !show ? 'Private until full time' : !t && !c ? 'Choosing a plan…' : 'No plan shared';
       return `<article class="play-note${current && App.speaking.has(id) ? ' on' : ''}" style="--pc:${p.color}" data-pid="${id}">
-        <button data-track="${id}" aria-pressed="${App.follow === id}" title="Follow ${esc(p.name)}">${crest(p)}<b>${esc(p.name)}</b><span>${esc(play?.label || (p.kind === 'bot' ? E.PERSONAS[p.persona].label : subtitle(p)))}</span></button>
+        <button data-track="${id}" aria-pressed="${App.follow === id}" title="Follow ${esc(p.name)}">${crest(p)}<b>${esc(p.name)}</b><span>${esc(play?.label || (p.kind === 'bot' ? E.PERSONAS[p.persona].label : p.kind === 'llm' ? prettyModel(p.model) : subtitle(p)))}</span></button>
         ${comment || (!play ? `<p class="pending">${waiting}</p>` : '')}
         ${play ? `<p class="called"><small>${note?.auto ? 'Stand-in' : 'Orders'}</small> ${esc(play.orders)}</p>` : ''}
         ${play?.result ? `<p class="result"><small>Result</small> ${esc(play.result)}</p>` : double ? '<p class="result">Double at stake</p>' : ''}
@@ -1485,7 +1543,7 @@
       const delta = entry.glory[pinned.id] - (g.history[entry.round - 2]?.glory[pinned.id] || 0);
       return `<button class="past-play" data-round="${entry.round}"><span>R${entry.round}</span><b>${esc(past.label)}</b><strong>+${delta}</strong><small>${esc(past.result || past.orders)}</small></button>`;
     }).join('') : '';
-    const status = App.phase === 'over' ? 'Final' : Clock.paused ? 'Paused' : 'Live';
+    const status = App.phase === 'over' ? 'Final' : Clock.paused ? 'Paused' : App.recording ? 'Replay' : 'Live';
     root.innerHTML = `<div class="tactic-nav"><button data-round="${round - 1}" aria-label="Previous round" ${round <= 1 ? 'disabled' : ''}>${icon('next')}</button>
       <b>Round ${round}</b><button data-round="${round + 1}" aria-label="Next round" ${current ? 'disabled' : ''}>${icon('next')}</button>
       ${current ? `<span>${status}</span>` : `<button class="return-live" data-round="${App.round}">Back to R${App.round}</button>`}</div>
@@ -1734,6 +1792,7 @@
     return Object.keys(LLM.PROVIDERS).find(p => p !== 'custom' && hasKey(p)) || 'openrouter';
   }
   const PRESETS = {
+    mirror: () => ({ seats: demoSetup().seats, rounds: window.FeaturedMatch.maxRounds, size: 'small' }),
     bots: () => ({ seats: E.BOT_PERSONAS.slice(0, 5).map(p => ({ kind: 'bot', persona: p })) }),
     frontier: () => ({ seats: ['claude', 'gpt', 'gemini', 'grok'].map(l => ({ kind: 'llm', model: labRef(l) })) }),
     duel: () => ({ seats: ['anthropic:claude-sonnet-5-5', 'openai:gpt-5-mini', 'anthropic:claude-haiku-5-5', 'openai:gpt-5-nano'].map(m => ({ kind: 'llm', model: m })) }),
@@ -1756,6 +1815,7 @@
     };
     const back = modal(`<h2>Set up a battle</h2><p class="sub">Choose who rules the island: free bots, real AI models, or you.</p>
       <div class="sec"><div class="sec-title">Quick start</div><div class="presets">
+        <button class="preset" data-p="mirror"><b>Haiku 5.5 vs Haiku 5.5</b><span>New head-to-head · Anthropic</span></button>
         <button class="preset" data-p="frontier"><b>Frontier showdown</b><span>Claude vs GPT vs Gemini vs Grok</span></button>
         <button class="preset" data-p="duel"><b>Claude vs GPT</b><span>Direct Anthropic + OpenAI keys</span></button>
         <button class="preset" data-p="open"><b>Open-weights brawl</b><span>DeepSeek, Llama, Qwen, Kimi</span></button>
@@ -1852,7 +1912,7 @@
       $('#setup-note', back).textContent = txt;
       $('#go', back).disabled = !!(bad.length || missing.length);
     };
-    $$('.preset', back).forEach(b => b.addEventListener('click', () => { const p = PRESETS[b.dataset.p](); st.seats = p.seats; draw(); }));
+    $$('.preset', back).forEach(b => b.addEventListener('click', () => { Object.assign(st, PRESETS[b.dataset.p]()); draw(); }));
     $('#add-seat', back).addEventListener('click', () => { if (st.seats.length < 6) { const i = st.seats.length; const last = st.seats[i - 1]; st.seats.push(last && last.kind === 'llm' ? { kind: 'llm', model: last.model } : { kind: 'bot', persona: E.BOT_PERSONAS[i % 6] }); draw(); } });
     $('#opt-rounds', back).addEventListener('change', e => { st.rounds = +e.target.value; note(); });
     $('#opt-size', back).addEventListener('change', e => { st.size = e.target.value; });
@@ -1881,7 +1941,7 @@
     const talk = best(x => x.stats.whispers, 3); aw('Silver tongue', talk, talk && `${talk.stats.whispers} private messages`);
     const vic = best(x => x.stats.betrayed); aw('Most betrayed', vic, vic && `stabbed ${vic.stats.betrayed} time${vic.stats.betrayed > 1 ? 's' : ''}`);
     const fum = best(x => x.stats.fumbles); aw('Butterfingers', fum, fum && `${fum.stats.fumbles} failed model call${fum.stats.fumbles > 1 ? 's' : ''}`);
-    const anyLLM = g.players.some(x => x.kind === 'llm');
+    const anyLLM = !App.recording && g.players.some(x => x.kind === 'llm');
     modal(`<div class="victory" style="--pc:${p.color}">
       <svg class="v-crown"><use href="#i-crown"/></svg>
       ${avatar(p, 'v-avatar')}
@@ -1892,10 +1952,10 @@
       </tbody></table>
       ${awards.length ? `<div class="awards">${awards.join('')}</div>` : ''}
       <section class="analysis" id="analysis" hidden></section>
-      <div class="modal-actions" style="justify-content:center"><button class="ghost-btn" data-close>See the final map</button><button class="ghost-btn" id="v-new">${icon('plus')}<span>New battle</span></button><button class="primary-btn" id="v-again">${icon('refresh')}<span>Rematch</span></button></div>
+      <div class="modal-actions" style="justify-content:center"><button class="ghost-btn" data-close>See the final map</button><button class="ghost-btn" id="v-new">${icon('plus')}<span>New battle</span></button><button class="primary-btn" id="v-again">${icon('refresh')}<span>${App.recording ? 'Watch again' : 'Rematch'}</span></button></div>
     </div>`);
     $('#v-again').addEventListener('click', () => { closeModal(); startMatch(App.setup, {}); });
-    $('#v-new').addEventListener('click', () => { closeModal(); showSetup(); });
+    $('#v-new').addEventListener('click', () => { closeModal(); showSetup(App.recording ? 'mirror' : undefined); });
     renderAnalysis();
     if (p && !App.mv.opts.reduced) confetti(g.players.map(x => x.color).concat(['#FFD66B', '#ffffff']));
   }
@@ -2008,7 +2068,7 @@
       const act = a.dataset.act;
       if (act === 'demo') { hideHome(); startMatch(demoSetup(), { speed: 1 }); }
       else if (act === 'setup') showSetup();
-      else if (act === 'setup-ai') showSetup('frontier');
+      else if (act === 'setup-ai') showSetup('mirror');
       else if (act === 'setup-me') showSetup('me');
       else if (act === 'help') showHelp();
       else if (act === 'home') showHome();

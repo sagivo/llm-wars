@@ -208,7 +208,7 @@
     // frame these territories (null: back to the whole island)
     focus(tids, opts) {
       opts = opts || {};
-      if (this.opts.reduced || this.opts.overview) tids = null;
+      if (this.opts.reduced) tids = null;
       if (!this.s || !tids || !tids.length || !this.B) { this.camT = null; return; }
       const B = this.B;
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;

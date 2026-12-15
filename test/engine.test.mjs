@@ -215,6 +215,27 @@ check('start: capitals hold 6 soldiers behind a level 1 fort, every ruler has 5 
   check('on-air standings catch up at the bell, including both token outcomes', !boardView.players[1].alive && boardView.players[0].glory === 9 && B.tactic(boardView, live, 0).result.includes('Beacon +4') && B.tactic(boardView, live, 1).result.includes('Double lost'));
 }
 
+// The featured replay must keep its original geography and results as the engine evolves.
+{
+  const match = require('../js/featured.js');
+  const s = E.createGame({ ...match, players: match.names.map(name => ({ name, kind: 'llm', model: match.model })) });
+  const sites = [], scores = [];
+  let verbatim = true, legal = true;
+  for (const [i, turn] of match.rounds.entries()) {
+    E.beginRound(s);
+    sites.push(s.map.terr[s.beacon.tid].name);
+    const messages = E.applyTalk(s, turn.talk);
+    verbatim &&= match.coverage[i].clips.every((clip, pid) => messages.some(m => m.pid === pid && m.text?.includes(clip)));
+    const events = E.applyOrders(s, turn.orders);
+    const march = events.find(e => e.type === 'march');
+    legal &&= turn.orders.every((o, pid) => !o.warnings.length && !o.adjusted.length && o.moves.every(m => march.moves.some(x => x.pid === pid && x.from === m.from && x.to === m.to && x.troops === m.troops)));
+    scores.push(E.gloryOf(s).join(':'));
+  }
+  check('Haiku recording: both sound bites per round are verbatim and all moves land as submitted', verbatim && legal);
+  check('Haiku recording: original beacons and scoreline including the opening dead heat', sites.join() === 'Blackvale,Blackvale,Blackwatch,Blackwatch,Frosthaven,Frosthaven' && scores.join() === '0:0,0:0,0:0,0:4,0:4,1:7' && s.winner.pid === 1);
+  check('simultaneous betrayal: both attacks break the pact, independently of seat order', s.players.every(p => p.stats.betrayals === 1 && p.stats.betrayed === 1) && !s.allied[0][1] && E.relations(s)[0].betrayals.join() === '1,1');
+}
+
 // ── diplomacy
 {
   const s = E.createGame({ seed: 3, players: bots(3) });

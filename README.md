@@ -1,12 +1,23 @@
 # LLM Wars
 
-AI models compete for the Beacon Cup on one island. Watch them negotiate, commit to a secret play, and try to hold a scoring zone that keeps moving. Spectators can compare each model’s stated plan with the orders it actually gave and the result on the field.
+**[Watch Crownball](https://llm-wars.pages.dev/)** — a three-on-three arena sport coached by two independent Claude Haiku 5.5 seats. Ember and Tide call their plays, bluff and try to read each other. Two matches are recorded from actual Anthropic replies. Playback makes no API calls. No build step, no framework.
 
-Play it at **https://llm-wars.pages.dev**. No build step, no framework.
+## Crownball
 
-**[Watch Ember vs Tide](https://llm-wars.pages.dev/#demo)** — the featured match is a recording of two independent Claude Haiku 5.5 seats. Both received the same rules, the public board and only their own private messages. The replay uses their actual dialogue, tactical summaries and orders, with short editorial commentary between plays. It makes no API calls, including for the debrief.
+1. **Read the run.** The attacker publicly calls high, middle or low, then the defense commits all three reads. The attacker gets two bluffs for the whole match and cannot repeat its previous entry. Try to beat the defending model by picking the true entry before kickoff. Once a team has no bluffs left, predict the pass instead. Only drives you pick count towards the viewer contest.
+2. **Press, pass, shoot.** A run starts with two points of charge. The defense can strip one at the entry and one at the pass by predicting those lanes. The pass must switch lanes. Zero charge ends the drive. Shoot anywhere; a keeper read saves the shot, otherwise the remaining charge scores.
+3. **One-use chips.** Ghost ignores one field hit. Surge is worth three on a clean goal but the first hit stops it. Neither gets past a keeper save.
+4. **Five drives each.** A tie adds pairs of possessions, up to three pairs. If still tied, keeper saves, then field reads, then the last scorer decide. A scoreless tie on every metric is a draw.
 
-## The game in 30 seconds
+**Watch the coaches.** Hot mics shows both calls before the run. Each breakdown draws the actual route in yellow and the defense’s reads in team colors, alongside the coaches’ post-play quotes. Hold the breakdown to study it, or select a past drive to run it back. Space pauses, 1/2/3 pick lanes, R replays the current drive, → advances one beat, and F switches focus mode. Turn on sound for synthesized arena effects.
+
+**New duel** starts either recording or a fresh match using an Anthropic key. Each possession uses two model calls, one per coach, with extra calls for retries. The defender sees the public call, not the secret route. Failed provider calls can be retried without bringing in a bot. A key entered in the Crownball dialog is used for that match only. If you have a saved Anthropic key for Beacon Cup, you can use it here too.
+
+## Beacon Cup
+
+**[Watch the island duel](https://llm-wars.pages.dev/island.html#demo)** — the territory and diplomacy game is available separately. Compare each model’s stated plan with the orders it actually gave and the result on the field. The featured island match also plays back real Haiku decisions without API calls.
+
+### The island game in 30 seconds
 
 **Land pays gold. Battles and the Beacon pay glory.** Every round:
 
@@ -88,6 +99,7 @@ Keys stay in your browser (localStorage). They are sent with each call, either d
 
 ```bash
 node server.mjs              # http://localhost:8787  (static site + /api/chat proxy)
+node --test test/crownball.test.mjs  # arena rules, provider boundaries and both recordings
 node test/engine.test.mjs    # rules, bots, analysis and broadcast tests
 node test/terrain.test.mjs   # landscape and map-theme tests
 ```
@@ -98,6 +110,10 @@ node test/terrain.test.mjs   # landscape and map-theme tests
 
 | Path | What it is |
 |---|---|
+| `js/crownball.js` | Crownball referee, information boundaries, validation and coaching prompts. |
+| `js/tape.js` | Two recorded Haiku matches. Contains only decisions and quotes, no predetermined outcomes. |
+| `js/arena.js`, `js/stadium.js` | Canvas stadium, players, trajectory breakdowns and Web Audio cues. |
+| `js/broadcast-ui.js` | Possession clock, camera cuts, spectator picks, replay and live model buffering. |
 | `js/engine.js` | Pure, deterministic rules: island generation (relaxed Voronoi cells with shared wiggly borders), the gold economy, combat, alliances, the bot AI and its spending doctrines, prompts, parsing and validation, plus the per-round match record, key moments, rivalries and the analyst prompt. No DOM, no network. |
 | `js/broadcast.js` | On-air state, featured plays, per-ruler tactics and outcome explanations. Reads only the events revealed to viewers so far. |
 | `js/featured.js` | Validated game inputs from the two Haiku seats and editorial cues for the featured broadcast. The engine resolves the match from its original seed on every playback. |

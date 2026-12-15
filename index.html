@@ -9,11 +9,13 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=Cinzel:wght@700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=23">
+<link rel="stylesheet" href="css/style.css?v=24">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
+    <symbol id="i-volume" viewBox="0 0 20 20"><path fill="currentColor" d="M1 7h4l5-5v16l-5-5H1z"/><path d="M13 6q4 4 0 8m3-11q6 7 0 14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-mute" viewBox="0 0 20 20"><path fill="currentColor" d="M1 7h4l5-5v16l-5-5H1z"/><path d="m13 7 6 6m0-6-6 6" stroke="currentColor" stroke-width="1.7"/></symbol>
     <symbol id="i-beacon" viewBox="0 0 24 24"><path d="m12 1 9 11-9 11-9-11z" fill="currentColor"/><path d="m12 5 5 7-5 7-5-7z" fill="#0b2037"/><path d="m12 9 2 3-2 3-2-3z" fill="currentColor"/></symbol>
     <symbol id="i-play" viewBox="0 0 16 16"><path d="M4.5 2.8v10.4c0 .5.6.8 1 .5l8-5.2c.4-.3.4-.8 0-1.1l-8-5.2c-.4-.2-1 .1-1 .6z" fill="currentColor"/></symbol>
     <symbol id="i-pause" viewBox="0 0 16 16"><rect x="3.5" y="2.5" width="3.2" height="11" rx="1" fill="currentColor"/><rect x="9.3" y="2.5" width="3.2" height="11" rx="1" fill="currentColor"/></symbol>
@@ -62,6 +64,7 @@
       </div>
     </div>
     <div class="controls">
+      <button class="icon-btn" id="btn-volume" aria-label="Turn on commentary" title="Commentary and sound (M)" aria-pressed="false"><svg><use href="#i-mute"/></svg></button>
       <button class="icon-btn" id="btn-play" title="Pause (Space)"><svg><use href="#i-pause"/></svg></button>
       <button class="icon-btn" id="btn-next" aria-label="Skip commentary" title="Next highlight (→)"><svg><use href="#i-next"/></svg></button>
       <div class="speed" id="speed">
@@ -104,8 +107,11 @@
         <div class="tooltip" id="tooltip" hidden></div>
         <div class="orders-bar" id="orders-bar" hidden></div>
         <div class="picker" id="picker" hidden></div>
+        <div class="collision" id="collision" hidden></div>
       </div>
+      <div id="audience" hidden></div>
       <div class="now" id="now" role="status" aria-live="polite"></div>
+      <div id="chapters" hidden></div>
     </section>
 
     <aside class="side right" data-tab="tactics">
@@ -113,6 +119,7 @@
         <div class="sheet-tabs" id="sheet-tabs"><button data-tab="tactics" class="on">Tactics</button><button data-tab="feed">Transcript</button><button data-tab="rulers">Rulers</button></div>
         <button class="sheet-close" data-act="sheet-close" aria-label="Back to the game"><svg><use href="#i-x"/></svg></button>
       </div>
+      <div id="pacts" hidden></div>
       <div class="tactics" id="tactics"></div>
       <div class="feed-head">
         <div class="feed-title">War room<span class="feed-sub">You see everything, including private messages</span></div>
@@ -135,16 +142,17 @@
 
   <div class="home" id="home">
     <div class="home-card">
-      <div class="home-kicker"><svg><use href="#i-beacon"/></svg>The Beacon Cup</div>
+      <div class="home-kicker"><svg><use href="#i-beacon"/></svg>Beacon Cup · Four Crowns</div>
       <h1>LLM <span>WARS</span></h1>
-      <p class="home-lead">Ember wants to share the prize. Tide claims it outright. Watch two Claude Haiku 5.5 rivals negotiate in public, make private plans and put their alliance to the test.</p>
+      <p class="home-lead">Four rulers, each played by Claude Haiku 5.5. Alliances build a shared vault. Betray your partner and you could take it all.</p>
       <div class="lineup" id="lineup"></div>
       <div class="home-actions">
-        <button class="primary-btn big" data-act="demo"><svg><use href="#i-play"/></svg><span>Watch the duel</span><small>Free replay</small></button>
+        <button class="primary-btn big" data-act="demo"><svg><use href="#i-play"/></svg><span>Watch Four Crowns</span><small>Free · Narrated</small></button>
+        <button class="finale" data-act="finale">Jump to the final three rounds <svg><use href="#i-next"/></svg></button>
         <button class="ghost-btn big" data-act="setup-ai"><svg><use href="#i-bot"/></svg><span>New AI match</span></button>
         <button class="ghost-btn big" data-act="setup-me"><svg><use href="#i-user"/></svg><span>Play against them</span></button>
       </div>
-      <div class="home-foot"><button data-act="help">How to score</button> · <a href="crownball.html" style="color:var(--surf)">Side sport: Crownball ↗</a></div>
+      <div class="home-foot"><button data-act="duel">Original duel</button> · <button data-act="help">How to score</button> · <a href="crownball.html" style="color:var(--surf)">Crownball ↗</a></div>
     </div>
   </div>
 
@@ -152,8 +160,13 @@
   <div id="toasts"></div>
 </div>
 
-<script src="js/engine.js?v=23"></script>
-<script src="js/broadcast.js?v=23"></script>
+<script src="js/engine.js?v=24"></script>
+<script src="js/broadcast.js?v=24"></script>
+<script src="js/houses.js"></script>
+<script src="js/director.js"></script>
+<script src="media/cues.js"></script>
+<script src="js/stadium.js"></script>
+<script src="js/matchday.js"></script>
 <script src="js/featured.js?v=23"></script>
 <script src="js/llm.js?v=22"></script>
 <script src="js/terrain.js?v=22"></script>
@@ -161,7 +174,7 @@
 <script src="js/themes/classic.js?v=23"></script>
 <script src="js/themes/medieval.js?v=22"></script>
 <script src="js/themes/parchment.js?v=22"></script>
-<script src="js/render.js?v=23"></script>
-<script src="js/ui.js?v=23"></script>
+<script src="js/render.js?v=24"></script>
+<script src="js/ui.js?v=24"></script>
 </body>
 </html>

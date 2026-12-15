@@ -1,9 +1,9 @@
 /* The broadcast reads a delayed copy while the engine is already a round ahead.
    Keep the map, scores and tactical commentary on the same play. */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.Broadcast = factory();
-})(typeof self !== 'undefined' ? self : this, function () {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./engine.js'));
+  else root.Broadcast = factory(root.Engine);
+})(typeof self !== 'undefined' ? self : this, function (E) {
   'use strict';
 
   function begin(s, view) {
@@ -13,7 +13,7 @@
     view.caps = players.map(p => p.capital);
     view.alive = players.map(p => p.alive);
     view.allied = s.allied.map(row => row.slice());
-    return { ...s, ...view, players, chronicle, history: s.history.slice(), messages: s.messages.map(m => ({ ...m })) };
+    return { ...s, ...view, players, chronicle, vaults: current.vaults?.slice(), history: s.history.slice(), messages: s.messages.map(m => ({ ...m })) };
   }
 
   // Territory changes, reinforcements and troop counts come directly from the map view.
@@ -26,6 +26,11 @@
         if (e.forge) p.weapons = e.forge;
         break;
       case 'double': p.double = false; break;
+      case 'vault':
+        board.vaults = board.vaults.filter(v => v.a !== e.a);
+        board.allied[e.a][e.b] = board.allied[e.b][e.a] = false;
+        for (const id of e.recipients) board.players[id].gold += e.gold / e.recipients.length;
+        break;
       case 'twoFaced': for (const id of e.msgIds) board.messages[id].struck = true; break;
       case 'betrayal':
         p.stats.betrayals++;
@@ -45,6 +50,56 @@
   }
 
   const sum = moves => moves.reduce((n, m) => n + m.troops, 0);
+
+  // Preserve one orders-phase position for the analyst. No map generation, new model
+  // decisions or time travel beyond that round: every other order is held constant.
+  function fork(s) {
+    return structuredClone({ ...s, rng: null, history: [], lastEvents: [],
+      chronicle: [s.chronicle.at(-1)], map: { terr: s.map.terr.map(({ id, adj, name, rich, capitalOf, formerCapital }) =>
+        ({ id, adj, name, rich, capitalOf, formerCapital })) } });
+  }
+  function turningMove(before, orders, actual) {
+    const round = actual.chronicle.at(-1), site = before.beacon.tid;
+    const candidates = new Set([site, ...round.events.filter(e => e.type === 'battle' && e.defender >= 0).map(e => e.tid)]);
+    let best = null;
+    for (const p of before.players) {
+      if (!p.alive) continue;
+      const id = p.id, order = orders[id], moves = order?.moves || [];
+      for (const m of moves) {
+        for (const to of [m.from, ...candidates]) {
+          if (to === m.to || (to !== m.from && !E.isAdjacent(before, m.from, to))) continue;
+          const changed = to === m.from ? moves.filter(x => x !== m) : moves.map(x => x === m ? { ...m, to } : x);
+          const alt = structuredClone(before);
+          const events = E.applyOrders(alt, { ...orders, [id]: { ...order, moves: changed } });
+          const real = actual.players[id], other = alt.players[id];
+          const delta = other.glory - real.glory;
+          const swing = alt.players.reduce((n, q) => n + Math.abs(q.glory - actual.players[q.id].glory), 0);
+          const survived = real.alive !== other.alive;
+          const winnerChanged = alt.winner?.pid !== actual.winner?.pid;
+          if (!survived && !swing && !winnerChanged) continue;
+          const score = 100 * winnerChanged + 30 * survived + 3 * Math.abs(delta) + swing + (to === m.from ? 1 : 0);
+          if (best && best.score >= score) continue;
+          const place = t => before.map.terr[t].name;
+          const question = to === m.from ? `What if ${p.name} kept ${m.troops} at ${place(m.from)}?`
+            : `What if ${p.name} sent ${m.troops} to ${place(to)} instead of ${place(m.to)}?`;
+          const leader = s => s.winner ? `${s.players[s.winner.pid].name} wins` : `${s.players[E.rankings(s)[0]].name} leads`;
+          const who = !delta && !survived ? alt.players.find(q => q.glory !== actual.players[q.id].glory)?.id ?? id : id;
+          const line = s => `${s.players[who].name}: ${s.players[who].alive ? s.players[who].glory + ' glory' : 'eliminated'} · ${leader(s)}`;
+          const fight = events.find(e => e.type === 'battle' && e.tid === to);
+          let detail = '';
+          if (fight) {
+            const [first, second] = fight.forces;
+            const name = f => alt.players[f.pid]?.name || 'Militia';
+            detail = first.pow === second.pow ? `A tie at ${place(to)} would leave the defender in control.`
+              : `${name(first)} would beat ${name(second)} at ${place(to)} by ${first.pow - second.pow} power (${first.troops} × ${first.str} = ${first.pow} against ${second.pow}).`;
+          }
+          best = { score, id, from: m.from, to, move: m, question, detail, actual: line(actual), alternate: line(alt),
+            after: alt.chronicle.at(-1).after, glory: E.gloryOf(alt), winner: alt.winner?.pid };
+        }
+      }
+    }
+    return best;
+  }
   // One call worth following on camera. Choose using commitments, never their results.
   function matchup(s, c, follow) {
     const moves = c.events.find(e => e.type === 'march')?.moves || [];
@@ -122,6 +177,7 @@
       }
       if (e.type === 'beacon' && e.pid === pid) results.push(`Beacon +${e.glory}`);
       if (e.type === 'beacon' && e.pid !== pid && doubled) results.push('Double lost');
+      if (e.type === 'vault' && e.recipients.includes(pid)) results.push(`Vault +${e.gold / e.recipients.length} gold`);
       if (e.type === 'eliminated' && e.pid === pid) results.push('Eliminated');
     }
     return { label, orders: parts.join(' · ') || 'No purchases or moves', result: results.join(' · ') };
@@ -131,9 +187,10 @@
     const [first, second] = e.forces;
     if (first.pow === second.pow) return 'Tied on power. The defender keeps the land with nobody left.';
     if (!second.pow) return 'Unguarded. The entire force gets through.';
+    if (first.pow - second.pow === 1 && !first.def && first.troops < second.troops) return `Outnumbered ${first.troops} to ${second.troops}, the attackers win by one power. Only one soldier survives.`;
     if (first.def && first.troops * 2 < second.pow && second.pow !== e.forces[2]?.pow) return `The fort adds ${first.pow - first.troops * 2} power. Without it, the defense falls.`;
     if (!first.def && first.troops * 2 <= second.pow) return `The upgrade adds ${first.pow - first.troops * 2} power and flips the result.`;
     return `A margin of ${first.pow - second.pow} power. ${e.left === 1 ? 'Just one survivor.' : `${e.left} soldiers survive.`}`;
   }
-  return { begin, reveal, matchup, tactic, turningPoint };
+  return { begin, reveal, matchup, tactic, turningPoint, fork, turningMove };
 });

@@ -1,6 +1,6 @@
 /* Medieval: a painted kingdom. Relief-shaded land with meadows, forests, hills and snowy peaks, lakes, rivers,
  * roads and farmland around every town. Rulers' land is washed in their color with a bright border; their
- * armies stand as soldiers under a banner with the head count on a plaque; towns grow walls and towers with
+ * armies stand under a banner with one soldier for every soldier they have; towns grow walls and towers with
  * each fort level, and capitals are castles.
  */
 (function () {
@@ -130,8 +130,41 @@
     return { w, h };
   }
 
-  // how many soldier figures stand for an army
-  const figuresFor = n => (n <= 0 ? 0 : n < 3 ? 1 : n < 6 ? 2 : n < 11 ? 3 : n < 18 ? 4 : 5);
+  // An army is drawn one figure per soldier, so its size reads straight off the field: ranks of up to five abreast,
+  // bigger armies in companies of five standing side by side (and smaller, to fit), the short rank at the back.
+  // Positions are in figure units, the front rank on y = 0 and centered on x = 0, listed back to front for drawing.
+  const GX = 5.2, GY = 3.4, CG = 2.6; // column pitch, rank depth, extra gap between companies
+  function formation(n) {
+    n = Math.max(0, Math.floor(n || 0));
+    const cols = n <= 5 ? n : n <= 20 ? 5 : 5 * Math.ceil(n / 20);
+    const rows = cols ? Math.ceil(n / cols) : 0;
+    const sc = cols > 5 ? Math.pow(5.5 / cols, 0.8) : rows > 2 ? 0.86 : 1;
+    const span = c => (c > 0 ? (c - 1) * GX + Math.floor((c - 1) / 5) * CG : 0), full = span(cols), pts = [];
+    for (let r = rows - 1; r >= 0; r--) {
+      const k = r < rows - 1 ? cols : n - cols * (rows - 1);
+      const x0 = -full / 2 + (full - span(k)) / 2 + (rows > 1 ? (r % 2 ? GX / 4 : -GX / 4) : 0);
+      for (let c = 0; c < k; c++) pts.push([x0 + c * GX + Math.floor(c / 5) * CG, -r * GY, r]);
+    }
+    return { pts, sc, rows, cols, half: full / 2 + (rows > 1 ? GX / 4 : 0), depth: Math.max(0, rows - 1) * GY };
+  }
+  // a gold coin for each piece of gold, in a short overlapping row centered on x
+  function coins(ctx, x, y, s, k) {
+    for (let j = 0; j < k; j++) coin(ctx, x + (j - (k - 1) / 2) * s * 1.25, y + (j % 2 ? -s * 0.12 : 0), s);
+  }
+  // a little stone turret: one per fort level
+  function turret(ctx, x, y, s) {
+    ctx.save(); ctx.translate(x, y);
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.5, 0); ctx.lineTo(-s * 0.5, -s * 1.15); ctx.lineTo(-s * 0.28, -s * 1.15); ctx.lineTo(-s * 0.28, -s * 0.98); ctx.lineTo(-s * 0.1, -s * 0.98);
+    ctx.lineTo(-s * 0.1, -s * 1.15); ctx.lineTo(s * 0.1, -s * 1.15); ctx.lineTo(s * 0.1, -s * 0.98); ctx.lineTo(s * 0.28, -s * 0.98); ctx.lineTo(s * 0.28, -s * 1.15);
+    ctx.lineTo(s * 0.5, -s * 1.15); ctx.lineTo(s * 0.5, 0); ctx.closePath();
+    ctx.fillStyle = '#D9CFB8'; ctx.fill(); ctx.lineWidth = Math.max(0.8, s * 0.11); ctx.strokeStyle = 'rgba(40,30,18,0.9)'; ctx.stroke();
+    ctx.fillStyle = 'rgba(60,45,28,0.85)'; ctx.fillRect(-s * 0.1, -s * 0.62, s * 0.2, s * 0.3);
+    ctx.restore();
+  }
+  function turrets(ctx, x, y, s, k) {
+    for (let j = 0; j < k; j++) turret(ctx, x + (j - (k - 1) / 2) * s * 1.12, y, s);
+  }
 
   MapThemes.register({
     id: 'medieval',
@@ -426,39 +459,49 @@
       const ut = R / 11 * 0.82, ua = R / 11 * 1.1, P = own >= 0 ? v.s.players[own] : null;
       const showArmy = n > 0 && (own >= 0 || v.detail);
       ctx.save(); ctx.translate(x, y); ctx.scale(pk, pk);
-      // the town stands behind; an army camps in front of it
-      const ty = showArmy ? -0.42 * R : 0.15 * R;
+      // the town stands behind; an army camps in front of it, rank behind rank, so a deep army pushes the town back
+      const F = showArmy ? formation(n) : null, depth = F ? F.depth * ua * F.sc : 0;
+      const feet = 0.6 * R + depth * 0.3, ty = showArmy ? -0.42 * R - depth * 0.62 : 0.15 * R;
       ctx.save(); ctx.translate(0, ty);
       const topY = this.drawTown(ctx, v, site, ut, P) + ty;
       if (t.rich) mine(ctx, 11.5 * ut, -0.3 * ut, ut * 0.9);
       ctx.restore();
-      if (t.rich) {
-        const cx = 11.5 * ut, cy = ty - 9.5 * ut, cs = Math.max(4.5, R * 0.36);
-        coin(ctx, cx, cy, cs);
-        if (v.detail && R >= 14) { ctx.font = `800 ${Math.round(R * 0.5)}px ${SERIF}`; ctx.textAlign = 'left'; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(10,8,4,0.85)'; ctx.strokeText('+3', cx + cs + 2, cy + 1); ctx.fillStyle = '#FFD66B'; ctx.fillText('+3', cx + cs + 2, cy + 1); ctx.textAlign = 'center'; }
-      }
+      // a gold mine shows the three gold it pays
+      if (t.rich) coins(ctx, 11.5 * ut, ty - 9.5 * ut, Math.max(3.4, R * 0.27), 3);
       if (isCap) { const cs = Math.max(5.5, R * 0.42); crown(ctx, 0, topY - cs * 0.8, cs); }
-      if (v.detail && site.fort) MapThemes.util.fortIcon(ctx, -12.5 * ut, ty - 2 * ut, Math.max(4.5, R * 0.36), site.fort);
       let bottom = ty + 3 * ut;
       if (showArmy) {
         const col = P ? P.color : '#8E8268', dark = P ? P.dark : '#5A4F3A';
-        const f = figuresFor(n), feet = 0.68 * R, gap = 6.3 * ua;
-        const back = f > 3 ? f - 3 : 0, front = f - back;
-        const row = (k, off, dy, sc) => { for (let a = 0; a < k; a++) { ctx.save(); ctx.translate((a - (k - 1) / 2) * gap * sc + off, feet - dy); soldier(ctx, ua * sc, col, dark, { rim: P ? undefined : 'rgba(240,230,205,0.7)' }); ctx.restore(); } };
-        if (P) { ctx.save(); ctx.translate(-(Math.max(front, 2) - 1) / 2 * gap - 3.6 * ua, feet - 1.2 * ua); banner(ctx, ua, col, dark, v.rt, 20, 10); ctx.restore(); }
-        if (back) row(back, 2.7 * ua, 2.6 * ua, 0.9);
-        row(front, 0, 0, 1);
-        const fs = Math.round(Math.max(11, R * 0.9) * (n >= 100 ? 0.82 : 1));
-        const py = feet + fs * 0.5 + 3.5;
-        plaque(ctx, 0, py, String(n), fs, P ? P.dark : 'rgba(70,58,40,0.92)', isCap ? '#FFD66B' : P ? 'rgba(255,244,214,0.95)' : 'rgba(240,230,205,0.55)', P ? '#fff' : '#F4E8CC');
-        bottom = py + fs * 0.5 + 3;
-      } else if (v.detail && own >= 0) {
-        const fs = Math.round(Math.max(10, R * 0.8)), py = ty + 4 * ut + fs * 0.5;
-        plaque(ctx, 0, py, '0', fs, 'rgba(15,12,8,0.6)', rgba(P.color, 0.9), 'rgba(255,255,255,0.7)');
-        bottom = py + fs * 0.5 + 3;
+        ctx.save(); ctx.translate(0, feet);
+        this.drawArmy(ctx, v, n, ua, col, dark, { banner: !!P, rim: P ? undefined : 'rgba(240,230,205,0.7)', seed: site.i });
+        ctx.restore();
+        bottom = feet + 2.5 * ua;
       }
+      // a player sees the fort level as that many turrets, drawn over the army so it is never hidden
+      if (v.detail && site.fort) turrets(ctx, -12.5 * ut, ty - 1.5 * ut, Math.max(4, R * 0.32), Math.min(3, site.fort));
       ctx.restore();
       site.bottom = bottom;
+    },
+    // one soldier
+    figure(ctx, u, col, dark, opt) { soldier(ctx, u, col, dark, opt); },
+    // n soldiers in formation (see formation()), the front rank's feet on the origin, figures u units large;
+    // opt: banner (a standard-bearer at the left), rim (shield rim color), bob(i) (lift figure i, for marching).
+    // Returns the half width and the y of the back rank, in px.
+    drawArmy(ctx, v, n, u, col, dark, opt) {
+      opt = opt || {};
+      const F = formation(n), s = u * F.sc;
+      let half = F.half * s + 3 * s;
+      if (opt.banner && n > 0) {
+        const bu = u * Math.max(0.75, F.sc), bx = -F.half * s - 3.4 * bu;
+        ctx.save(); ctx.translate(bx, -1.2 * bu); banner(ctx, bu, col, dark, v.rt, 20, 10); ctx.restore();
+        half = Math.max(half, -bx + 1);
+      }
+      F.pts.forEach(([x, y, r], i) => {
+        ctx.save(); ctx.translate(x * s, y * s - (opt.bob ? opt.bob(i) : 0));
+        this.figure(ctx, s * (1 - 0.035 * r), col, dark, opt);
+        ctx.restore();
+      });
+      return { half, top: -F.depth * s - 13 * s };
     },
     // returns the y of the town's highest point (for the capital's crown)
     drawTown(ctx, v, site, u, P) {
@@ -535,10 +578,15 @@
       head(1.12); ctx.fillStyle = 'rgba(20,12,4,0.65)'; ctx.fill();
       head(0.92); ctx.fillStyle = col; ctx.fill();
       ctx.restore();
+      // the soldiers sent, standing on the arrow
       if (k > 0.6 && a.troops) {
-        const [mx, my] = v.curvePt(c, 0.5), [X, Y] = v.toScreen(mx, my);
+        const [mx, my] = v.curvePt(c, 0.5), [X, Y] = v.toScreen(mx, my), u = (v.W < 500 ? 0.8 : 0.95) * Math.max(0.85, Math.min(1.3, v.R / 13));
         v.st(ctx);
-        plaque(ctx, X, Y, String(a.troops), v.W < 500 ? 11 : 13, planned ? '#FFF6DD' : a.color, 'rgba(25,15,5,0.75)', planned ? '#2A1C0C' : '#fff');
+        const F = formation(a.troops), hw = F.half * u * F.sc + 4 * u * F.sc;
+        ctx.fillStyle = 'rgba(15,10,4,0.42)'; ellipse(ctx, X, Y + 5 * u, hw + 3, (F.depth * u * F.sc) * 0.5 + 4.5 * u); ctx.fill();
+        ctx.save(); ctx.translate(X, Y + 5 * u);
+        this.drawArmy(ctx, v, a.troops, u, a.color, shade(a.color, -0.4), { rim: planned ? '#FFF6DD' : undefined });
+        ctx.restore();
       }
     },
     drawAlliance(ctx, v, a, b) {
@@ -562,20 +610,16 @@
     fx: {
       // soldiers marching along the order, under their banner, kicking up dust
       march(ctx, v, f, k) {
-        const c = v.curve(f.from, f.to, f.bend), n = Math.min(3, 1 + Math.floor(f.troops / 4)), u = v.R / 11 * 0.85;
-        const dark = shade(f.color, -0.4);
-        for (let i = n - 1; i >= 0; i--) {
-          const tt = easeIO(Math.max(0, Math.min(1, k * 1.2 - i * 0.07)));
-          const [wx, wy] = v.curvePt(c, 0.08 + tt * 0.84), [X, Y] = v.toScreen(wx, wy);
-          const step = Math.abs(Math.sin(v.rt / 90 + i)) * 1.2 * u;
-          if (tt > 0.02 && tt < 0.98) for (let d = 1; d <= 3; d++) {
-            const [dx, dy] = v.toScreen(...v.curvePt(c, Math.max(0.05, 0.08 + tt * 0.84 - d * 0.035)));
-            v.st(ctx); ctx.fillStyle = `rgba(190,165,120,${0.22 * (1 - d / 4) * (1 - k)})`; ellipse(ctx, dx, dy + 1, (2.5 + d * 1.6) * u, (1.5 + d) * u); ctx.fill();
-          }
-          v.at(ctx, X, Y - step);
-          if (i === 0) { ctx.save(); ctx.translate(-3.2 * u, 0); banner(ctx, u, f.color, dark, v.rt, 17, 8); ctx.restore(); }
-          soldier(ctx, u, f.color, dark);
+        const c = v.curve(f.from, f.to, f.bend), u = v.R / 11 * 0.85, dark = shade(f.color, -0.4);
+        const tt = easeIO(Math.max(0, Math.min(1, k * 1.15)));
+        const [wx, wy] = v.curvePt(c, 0.08 + tt * 0.84), [X, Y] = v.toScreen(wx, wy);
+        if (tt > 0.02 && tt < 0.98) for (let d = 1; d <= 3; d++) {
+          const [dx, dy] = v.toScreen(...v.curvePt(c, Math.max(0.05, 0.08 + tt * 0.84 - d * 0.035)));
+          v.st(ctx); ctx.fillStyle = `rgba(190,165,120,${0.24 * (1 - d / 4) * (1 - k)})`; ellipse(ctx, dx, dy + 1, (4 + d * 2.2) * u, (2 + d * 1.2) * u); ctx.fill();
         }
+        // every soldier sent marches, stepping out of time with its neighbors
+        v.at(ctx, X, Y);
+        this.drawArmy(ctx, v, f.troops, u, f.color, dark, { banner: true, bob: i => Math.abs(Math.sin(v.rt / 90 + i * 1.7)) * 1.1 * u });
       },
       // the clash: a burst of dust and sparks; a storming of a capital adds fire and smoke
       burst(ctx, v, f, k) {
@@ -638,16 +682,13 @@
 
     legendIcon(ctx, kind, s) {
       const c = s / 2;
-      if (kind === 'army') {
-        const u = s / 19;
-        ctx.save(); ctx.translate(c - 1.5 * u, s * 0.66); soldier(ctx, u, '#3E8BFF', '#1F4FA8'); ctx.restore();
-        ctx.save(); plaque(ctx, s * 0.7, s * 0.72, '5', Math.round(s * 0.42), '#1F4FA8', 'rgba(255,244,214,0.95)'); ctx.restore();
-      } else if (kind === 'capital') crown(ctx, c, c, s * 0.42);
-      else if (kind === 'mine') coin(ctx, c, c, s * 0.34);
-      else if (kind === 'militia') { const u = s / 18; ctx.save(); ctx.translate(c, s * 0.92); soldier(ctx, u, '#8E8268', '#5A4F3A', { rim: 'rgba(240,230,205,0.7)' }); ctx.restore(); }
-      else if (kind === 'fort') { const u = s / 16; ctx.save(); ctx.translate(c, s * 0.92); tower(ctx, 0, 0, u, 6, 10, null); ctx.restore(); }
+      if (kind === 'army') { ctx.save(); ctx.translate(c + s * 0.06, s * 0.9); this.drawArmy(ctx, { rt: 0 }, 3, s / 21, '#3E8BFF', '#1F4FA8'); ctx.restore(); }
+      else if (kind === 'capital') crown(ctx, c, c, s * 0.42);
+      else if (kind === 'mine') coins(ctx, c, c, s * 0.25, 3);
+      else if (kind === 'militia') { ctx.save(); ctx.translate(c + s * 0.06, s * 0.9); this.drawArmy(ctx, { rt: 0 }, 2, s / 19, '#8E8268', '#5A4F3A', { rim: 'rgba(240,230,205,0.7)' }); ctx.restore(); }
+      else if (kind === 'fort') turrets(ctx, c, s * 0.82, s * 0.36, 2);
       else MapThemes.get('classic').legendIcon.call(this, ctx, kind, s);
     },
   });
-  MapThemes.util.medieval = { soldier, banner, house, tower, wallRun, pennant, mine, plaque, SERIF };
+  MapThemes.util.medieval = { soldier, banner, house, tower, wallRun, pennant, mine, plaque, formation, coins, turrets, SERIF };
 })();

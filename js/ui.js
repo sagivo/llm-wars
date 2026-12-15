@@ -1050,7 +1050,7 @@
       mv.wipes.clear();
       await wait(900); if (!live()) return;
       for (const e of c.events.filter(x => x.type === 'spend')) {
-        for (const [t, n] of e.recruits) { mv.setTroops(t, mv.view.troops[t] + n); if ((m.pids || []).includes(e.pid)) mv.floater(t, '+' + n, '#9CF5C6'); }
+        for (const [t, n] of e.recruits) { mv.setTroops(t, mv.view.troops[t] + n); if ((m.pids || []).includes(e.pid)) mv.floater(t, 'RECRUITS', '#9CF5C6'); }
         for (const [t, l] of e.forts) mv.setFort(t, l);
         if (e.forge && (m.pids || []).includes(e.pid)) mv.floater(g.players[e.pid].capital, 'WEAPONS ' + e.forge, '#FFB4A0');
       }

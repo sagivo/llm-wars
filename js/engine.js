@@ -410,14 +410,14 @@
       const t = talks[p.id] || {};
       if (t.plan) p.plan = t.plan;
       if (t.public) {
-        const m = { id: s.messages.length, round: r, from: p.id, to: -1, text: t.public };
+        const m = { id: s.messages.length, round: r, from: p.id, to: -1, text: t.public, truth: t.publicTruth || '' };
         s.messages.push(m); p.stats.publics++;
-        ev.push({ type: 'say', pid: p.id, text: t.public, msgId: m.id });
+        ev.push({ type: 'say', pid: p.id, text: t.public, msgId: m.id, truth: m.truth });
       }
       for (const pm of t.private || []) {
-        const m = { id: s.messages.length, round: r, from: p.id, to: pm.to, text: pm.text };
+        const m = { id: s.messages.length, round: r, from: p.id, to: pm.to, text: pm.text, truth: pm.truth || '' };
         s.messages.push(m); p.stats.whispers++;
-        ev.push({ type: 'whisper', pid: p.id, to: pm.to, text: pm.text, msgId: m.id });
+        ev.push({ type: 'whisper', pid: p.id, to: pm.to, text: pm.text, msgId: m.id, truth: m.truth });
       }
     }
     for (const p of alive) {
@@ -837,8 +837,9 @@
       p.plan ? `YOUR NOTE TO SELF: "${p.plan}"` : '',
       '',
       'Respond with JSON exactly like:',
-      '{"public": "one message everyone sees", "private": [{"to": "P2", "text": "a message only P2 sees"}], "ally": ["P3"], "break": [], "plan": "short private note to yourself about your strategy this round"}',
+      '{"public": "one message everyone sees", "public_truth": "honest", "private": [{"to": "P2", "text": "a message only P2 sees", "truth": "honest"}], "ally": ["P3"], "break": [], "plan": "short private note to yourself about your strategy this round"}',
       'private: 0-2 messages. ally: rulers you offer (or accept) an alliance. break: allies you openly drop.',
+      'truth / public_truth: your private label for that message (the other rulers never see it): "honest" if you mean it, "bluff" if it is a threat or claim you may not follow through on, "lie" if you intend the opposite of what it says.',
     ].filter(x => x !== null).join('\n');
     return { system: systemPrompt(s, pid), user };
   }
@@ -927,15 +928,30 @@
     return t ? t.id : -1;
   }
   function asList(v) { return v == null ? [] : Array.isArray(v) ? v : [v]; }
+  // The private label a ruler puts on its own message: 'honest', 'bluff' or 'lie' ('' when it gave none).
+  function normTruth(v) {
+    if (v === true) return 'honest';
+    if (v === false) return 'lie';
+    const t = String(v == null ? '' : v).trim().toLowerCase();
+    if (/^(lie|lying|lies|false|deceiv|decept|dishonest|fake|untrue)/.test(t)) return 'lie';
+    if (/^(bluff|exaggerat|partly|half)/.test(t)) return 'bluff';
+    if (/^(honest|true|truth|sincere|genuine|real|mean it)/.test(t)) return 'honest';
+    return '';
+  }
+  // A lie is a message its author labeled a lie, or a private message to a ruler it then attacked the same round
+  // without having called it honest (a warning it carried out) or a bluff.
+  function isLie(m) { return !!m && (m.truth === 'lie' || (!!m.struck && m.to >= 0 && !m.truth)); }
+  function liesOf(s, pid) { let n = 0; for (const m of s.messages) if (m.from === pid && isLie(m)) n++; return n; }
   function validateTalk(s, pid, obj) {
     obj = obj || {};
-    const out = { public: cleanText(obj.public || obj.message || obj.say, MSG_LEN), private: [], ally: [], break: [], plan: cleanText(obj.plan || obj.note || obj.thought, 240) };
+    const out = { public: cleanText(obj.public || obj.message || obj.say, MSG_LEN), publicTruth: '', private: [], ally: [], break: [], plan: cleanText(obj.plan || obj.note || obj.thought, 240) };
+    if (out.public) out.publicTruth = normTruth(obj.public_truth != null ? obj.public_truth : obj.publicTruth != null ? obj.publicTruth : obj.truth);
     for (const pm of asList(obj.private || obj.whispers || obj.dms).slice(0, 4)) {
       if (!pm || out.private.length >= 2) continue;
       const to = resolvePlayer(s, pm.to, pid);
       const text = cleanText(pm.text || pm.message, MSG_LEN);
       if (to < 0 || to === pid || !s.players[to].alive || !text) continue;
-      out.private.push({ to, text });
+      out.private.push({ to, text, truth: normTruth(pm.truth != null ? pm.truth : pm.honest != null ? pm.honest : pm.label) });
     }
     for (const r of asList(obj.ally || obj.alliance || obj.allies)) { const q = resolvePlayer(s, r, pid); if (q >= 0 && q !== pid && s.players[q].alive && !out.ally.includes(q)) out.ally.push(q); }
     for (const r of asList(obj.break || obj.breakAlliance)) { const q = resolvePlayer(s, r, pid); if (q >= 0 && q !== pid && !out.break.includes(q)) out.break.push(q); }
@@ -1059,6 +1075,7 @@
     defend: ['Hold the capital. Let them exhaust each other.', 'Reinforce the border. {x} is eyeing me.'],
     honest: ['I told {x} it\'s over. Now I take {t}.'],
   };
+  const PEACEFUL = ['diplomat', 'schemer', 'turtle']; // personas whose opening and idle lines promise peace
   function fill(str, ctx) { return str.replace(/\{(\w+)\}/g, (_, k) => (ctx[k] != null ? ctx[k] : '')); }
   function line(rng, bank, persona) { const arr = Array.isArray(bank) ? bank : (bank[persona] || bank.opportunist || Object.values(bank)[0]); return rng.pick(arr); }
 
@@ -1156,16 +1173,17 @@
     // honest betrayers break openly
     if (mem.betray >= 0 && per.deceit < 0.35) { out.break.push(mem.betray); out.ally = out.ally.filter(q => q !== mem.betray); }
 
-    // public message
-    if (s.round === 1) out.public = line(rng, LINES.open, me.persona);
+    // public message. A soothing line from a ruler that is about to attack someone is a lie, and the bot knows it.
+    let calming = false;
+    if (s.round === 1) { out.public = line(rng, LINES.open, me.persona); calming = PEACEFUL.includes(me.persona); }
     else if (f.betrayedBy >= 0 && s.players[f.betrayedBy].alive) out.public = fill(line(rng, LINES.betrayed), Object.assign(ctx, { x: P(f.betrayedBy), t: f.lostTid >= 0 ? T(s, f.lostTid).name : 'that' }));
     else if (f.lostTo >= 0 && s.players[f.lostTo].alive && rng() < 0.7) out.public = fill(line(rng, LINES.lost), Object.assign(ctx, { x: P(f.lostTo), t: T(s, f.lostTid).name }));
     else if (otherLeader >= 0 && rng() < 0.6) out.public = fill(line(rng, LINES.rally), Object.assign(ctx, { x: P(otherLeader) }));
     else if (f.captured >= 0 && f.capturedFrom >= 0 && rng() < 0.75) out.public = fill(line(rng, LINES.captured, me.persona), Object.assign(ctx, { t: T(s, f.captured).name, x: P(f.capturedFrom) }));
     else if (f.captured >= 0 && rng() < 0.4) out.public = fill(line(rng, LINES.claimed), Object.assign(ctx, { t: T(s, f.captured).name }));
     else if (v.leader === pid && s.round > 2) out.public = fill(line(rng, LINES.leading, me.persona), Object.assign(ctx, { t: f.captured >= 0 ? T(s, f.captured).name : T(s, me.capital).name, x: P(v.nb[0] != null ? v.nb[0] : (pid + 1) % s.players.length) }));
-    else if (v.lc[pid] <= 2 && s.round > 3) out.public = line(rng, LINES.weak);
-    else if (rng() < 0.85) out.public = line(rng, LINES.calm, me.persona);
+    else if (v.lc[pid] <= 2 && s.round > 3) { out.public = line(rng, LINES.weak); calming = true; }
+    else if (rng() < 0.85) { out.public = line(rng, LINES.calm, me.persona); calming = PEACEFUL.includes(me.persona); }
 
     // private messages
     const enemyOf = q => {
@@ -1177,24 +1195,25 @@
     };
     if (target >= 0) {
       const tt = T(s, v.border[target].weakest).name;
-      if (mem.betray >= 0 && per.deceit >= 0.35) out.private.push({ to: target, text: line(rng, DMS.sweet) });
-      else if (mem.betray >= 0) out.public = fill(rng.pick(['I\'m ending our alliance, {x}. Nothing personal.', '{x}, our alliance is over. Defend yourself.']), Object.assign(ctx, { x: P(target) }));
-      else if (per.deceit > 0.45 && rng() < per.deceit) out.private.push({ to: target, text: fill(line(rng, DMS.lie), Object.assign(ctx, { y: enemyOf(target), t: tt })) });
-      else if (per.aggr > 0.8 && rng() < 0.6) out.private.push({ to: target, text: fill(line(rng, DMS.threat), Object.assign(ctx, { t: tt })) });
+      if (mem.betray >= 0 && per.deceit >= 0.35) out.private.push({ to: target, text: line(rng, DMS.sweet), truth: 'lie' });
+      else if (mem.betray >= 0) { out.public = fill(rng.pick(['I\'m ending our alliance, {x}. Nothing personal.', '{x}, our alliance is over. Defend yourself.']), Object.assign(ctx, { x: P(target) })); calming = false; }
+      else if (per.deceit > 0.45 && rng() < per.deceit) out.private.push({ to: target, text: fill(line(rng, DMS.lie), Object.assign(ctx, { y: enemyOf(target), t: tt })), truth: 'lie' });
+      else if (per.aggr > 0.8 && rng() < 0.6) out.private.push({ to: target, text: fill(line(rng, DMS.threat), Object.assign(ctx, { t: tt })), truth: 'honest' });
     }
     for (const q of out.ally) {
       if (out.private.length >= 2) break;
       if (out.private.some(m => m.to === q)) continue;
       const bank = offers.includes(q) ? DMS.accept : DMS.pitch;
-      out.private.push({ to: q, text: fill(line(rng, bank), Object.assign(ctx, { y: target >= 0 && target !== q ? P(target) : enemyOf(q) })) });
+      out.private.push({ to: q, text: fill(line(rng, bank), Object.assign(ctx, { y: target >= 0 && target !== q ? P(target) : enemyOf(q) })), truth: q === target ? 'lie' : 'honest' });
     }
     if (out.private.length < 2 && per.aggr < 0.5) {
       const scary = v.nb.filter(q => !s.allied[pid][q] && v.border[q].theirs > v.border[q].mine + 2 && !out.private.some(m => m.to === q));
       if (scary.length && rng() < 0.6) {
         const q = scary[0];
-        out.private.push({ to: q, text: fill(line(rng, DMS.warn), Object.assign(ctx, { t: T(s, v.border[q].weakest).name })) });
+        out.private.push({ to: q, text: fill(line(rng, DMS.warn), Object.assign(ctx, { t: T(s, v.border[q].weakest).name })), truth: per.aggr < 0.3 ? 'bluff' : 'honest' });
       }
     }
+    if (out.public) out.public_truth = calming && target >= 0 ? 'lie' : '';
     // plan
     if (target >= 0) {
       const tt = T(s, v.border[target].weakest).name;
@@ -1207,6 +1226,12 @@
       const thr = v.nb.slice().sort((a, b) => v.border[b].theirs - v.border[a].theirs)[0];
       out.plan = fill(rng.pick(PLANS.defend), { x: thr != null ? P(thr) : 'everyone' });
     }
+    // address rulers the way the models do (P1, P2…): validateTalk reads a bare number as a 1-based seat,
+    // so passing internal 0-based ids would deliver every whisper and alliance offer to the wrong ruler
+    const seat = q => 'P' + (q + 1);
+    out.private = out.private.map(m => Object.assign({}, m, { to: seat(m.to) }));
+    out.ally = out.ally.map(seat);
+    out.break = out.break.map(seat);
     return out;
   }
 
@@ -1357,7 +1382,7 @@
     const fate = p.alive ? 'survived' : `eliminated in round ${p.out.round}${p.out.by >= 0 ? ' by P' + (p.out.by + 1) : ''}`;
     const st = p.stats;
     const doc = doctrineOf(s, p.id);
-    return `P${p.id + 1} ${p.name} (${p.colorName}) — ${kind}. Capital T${p.capital + 1}. ${fate}. Glory ${p.glory}. Gold earned ${st.earned + START_GOLD}: ${p.spent.soldiers} on soldiers, ${p.spent.forts} on forts, ${p.spent.weapons} on weapons (reached level ${p.weapons}), ${p.gold} unspent. Enemy soldiers destroyed ${st.killed}, own soldiers lost ${st.fallen}. Spending profile: ${doc.label}. Territories taken from rulers ${st.conquests}, all captures including neutral land ${st.captures}, betrayals committed ${st.betrayals}, betrayed ${st.betrayed} times, peak land ${st.peakLand}${st.fumbles ? `, ${st.fumbles} failed model calls (a stand-in bot played those turns)` : ''}.`;
+    return `P${p.id + 1} ${p.name} (${p.colorName}) — ${kind}. Capital T${p.capital + 1}. ${fate}. Glory ${p.glory}. Gold earned ${st.earned + START_GOLD}: ${p.spent.soldiers} on soldiers, ${p.spent.forts} on forts, ${p.spent.weapons} on weapons (reached level ${p.weapons}), ${p.gold} unspent. Enemy soldiers destroyed ${st.killed}, own soldiers lost ${st.fallen}. Spending profile: ${doc.label}. Territories taken from rulers ${st.conquests}, all captures including neutral land ${st.captures}, betrayals committed ${st.betrayals}, betrayed ${st.betrayed} times, lies told ${liesOf(s, p.id)}, peak land ${st.peakLand}${st.fumbles ? `, ${st.fumbles} failed model calls (a stand-in bot played those turns)` : ''}.`;
   }
   function buildAnalysisPrompt(s) {
     const N = s.map.terr.length;
@@ -1375,7 +1400,8 @@
         const plan = c.plans[p.id], note = c.notes[p.id] || {};
         if (!mine.length && !plan && !note.thought && !c.talkStandIn.includes(p.id) && !note.auto) continue;
         lines.push(`-- ${P(p.id)}${c.talkStandIn.includes(p.id) ? ' [diplomacy played by stand-in bot after a failed call]' : ''}${note.auto ? ' [orders played by stand-in bot after a failed call]' : ''}`);
-        for (const m of mine) lines.push(m.to < 0 ? `  public: "${m.text}"` : `  private to ${P(m.to)}: "${m.text}"`);
+        const tag = m => (m.truth ? ` [its own private label: ${m.truth}]` : '');
+        for (const m of mine) lines.push(m.to < 0 ? `  public${tag(m)}: "${m.text}"` : `  private to ${P(m.to)}${tag(m)}: "${m.text}"`);
         if (plan) lines.push(`  private plan: "${plan}"`);
         if (note.thought && note.thought !== plan) lines.push(`  private reasoning before orders: "${note.thought}"`);
       }
@@ -1564,6 +1590,6 @@
     makeRng, hashStr, generateMap, createGame, beginRound, applyTalk, applyOrders, checkVictory,
     territoriesOf, landCounts, troopTotals, gloryOf, rankings, victoryText, neighborsOf, leadOf, leadText, standingOf, incomeOf, incomeOfTerr, attackStrength, defenseStrength, defensePower, soldiersToTake, fortCount, doctrineOf, spendText, isAdjacent, bfsDist,
     describe, rulesText, buildTalkPrompt, buildOrdersPrompt, parseJSONLoose, validateTalk, validateOrders,
-    resolvePlayer, resolveTerr, mockTalk, mockOrders, buildAnalysisPrompt, parseAnalysis, keyMoments, relations,
+    resolvePlayer, resolveTerr, mockTalk, mockOrders, buildAnalysisPrompt, parseAnalysis, keyMoments, relations, normTruth, isLie, liesOf,
   };
 });

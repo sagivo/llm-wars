@@ -61,7 +61,7 @@
   }
   const avatar = (p, cls, crown) => `<div class="avatar ${cls || ''}" data-pid="${p.id}" style="--pc:${p.color}">${crown ? `<svg class="crown"><use href="#i-crown"/></svg>` : ''}${esc(initials(p))}</div>`;
   const pn = p => `<span class="pn" data-pid="${p.id}" style="--c:${p.color}">${esc(p.name)}</span>`;
-  const VERB = { takes: 'take', claims: 'claim', captures: 'capture', 'storms the capital': 'storm the capital', holds: 'hold', offers: 'offer', pushes: 'push', absorbs: 'absorb', attacks: 'attack', forges: 'forge', wins: 'win', 'is out': 'are out', 'openly ends its': 'openly end your', its: 'your' };
+  const VERB = { takes: 'take', claims: 'claim', captures: 'capture', 'storms the capital': 'storm the capital', holds: 'hold', offers: 'offer', pushes: 'push', absorbs: 'absorb', attacks: 'attack', forges: 'forge', wins: 'win', 'is out': 'are out', loses: 'lose', 'openly ends its': 'openly end your', its: 'your' };
   const vb = (p, v) => (p && p.kind === 'human' ? (VERB[v] || v) : v);
 
   // ───────────── setup ─────────────
@@ -140,8 +140,9 @@
     feedRound(g.round);
     renderPlayers();
     const left = g.maxRounds - g.round;
-    const bloodless = left <= 3 && g.players.every(p => p.glory === 0);
-    const roundBanner = banner('round', left === 0 ? 'Final round' : left === 1 ? 'Two rounds left' : `${g.maxRounds - g.round + 1} rounds left`, 'Round ' + g.round, bloodless ? 'No glory yet: if nobody attacks, nobody wins' : '', bloodless ? 1600 : 1100);
+    const now = g.round > 1 ? g.players[E.rankings(g)[0]] : null;
+    const tense = now && left <= 3;
+    const roundBanner = banner('round', left === 0 ? 'Final round' : left === 1 ? 'Two rounds left' : `${g.maxRounds - g.round + 1} rounds left`, 'Round ' + g.round, now ? `If it ended now, ${esc(now.name)} would win (${esc(E.leadText(g))})` : '', tense ? 1700 : now ? 1300 : 1100);
     if (income.length && income[0].gains.length) {
       await wait(350);
       for (const [pid, n] of income[0].gains) mv.floater(g.players[pid].capital, `+${n} gold`, '#FFD66B');
@@ -402,6 +403,15 @@
       await wait(850);
     }
     for (const e of rest) { await showBattle(e, moves, false); guard(tk); }
+    for (const e of ev.filter(x => x.type === 'relocated')) {
+      const p = g.players[e.pid], to = g.map.terr[e.to], from = g.map.terr[e.from];
+      mv.burst(e.to, p.color, true);
+      mv.floater(e.to, 'NEW CAPITAL', '#FFE08A');
+      feedBig('fall', 'crown', 'Court on the move', `${pn(p)} ${vb(p, 'loses')} <b>${esc(from.name)}</b> but ${vb(p, 'stormed')} <b>${esc(to.name)}</b> the same round: the court moves there and the war goes on.`);
+      renderPlayers();
+      await banner('fall', 'Court on the move', `${esc(p.name)} fights on`, `Lost ${esc(from.name)}, but took ${esc(to.name)} the same round and rules from there now.`, 2100);
+      guard(tk);
+    }
     for (const e of ev.filter(x => x.type === 'eliminated')) {
       const v = g.players[e.pid], h = e.heir >= 0 ? g.players[e.heir] : null;
       const capC = g.map.terr[v.capital].c;
@@ -453,17 +463,6 @@
     $('#feed').classList.remove('fair');
     const w = g.winner;
     const p = g.players[w.pid];
-    if (!p) {
-      // nobody took anything by force: no conqueror, no winner
-      feedBig('win', 'skull', 'Stalemate', 'Nobody took a single territory from a rival, so nobody wins. Peace is a loss for everyone.');
-      caption('Stalemate', 'Nobody conquered anything, so nobody wins');
-      if (!App.background) startAnalysis(tk);
-      await banner('fall', 'Stalemate', 'Nobody wins', 'Not one ruler took land by force', 2200);
-      guard(tk);
-      if (App.background) { await wait(2500); startMatch(demoSetup(), { background: true, speed: 2 }); return; }
-      showVictory();
-      return;
-    }
     feedBig('win', 'crown', 'Victory', `${pn(p)} ${reasonText(g, w)}`);
     caption(`${p.name} wins`, reasonText(g, w));
     if (!App.background) startAnalysis(tk);
@@ -474,10 +473,9 @@
   }
   function reasonText(g, w) {
     const p = g.players[w.pid];
-    if (!p) return 'nobody took land by force, so nobody wins';
     if (w.reason === 'glory') return `conquers ${p.glory} glory and reaches the goal of ${g.gloryGoal}`;
     if (w.reason === 'last') return 'is the last ruler standing';
-    return `has the most glory after ${g.maxRounds} rounds (${p.glory})`;
+    return `leads when time runs out after ${g.maxRounds} rounds: ${w.how || `${p.glory} glory`}`;
   }
 
   // ───────────── post-game analysis ─────────────
@@ -711,7 +709,7 @@
 
   function debriefHtml() {
     const g = App.g, a = App.analysis || { status: 'off' }, d = anData(), loading = anLoading();
-    const w = g.players[g.winner.pid] || { name: 'Nobody', color: '#8a93a8' };
+    const w = g.players[g.winner.pid];
     const f = gameFacts(g), moments = replayMoments();
     const lc = E.landCounts(g), order = E.rankings(g);
     const quotes = d ? d.quotes : fallbackQuotes();
@@ -731,10 +729,10 @@
     return `
       <div class="db-hero" style="--pc:${w.color}">
         <div class="an-head"><span class="an-k">${icon('spark')}Game analysis</span><span class="an-by">${analystLine()}</span></div>
-        <h2>${esc(d && d.headline ? d.headline : g.winner.pid >= 0 ? `${w.name} wins` : 'Stalemate: nobody wins')}</h2>
+        <h2>${esc(d && d.headline ? d.headline : `${w.name} wins`)}</h2>
         ${d && d.summary ? `<p class="an-sum">${esc(d.summary)}</p>` : loading ? `<div class="an-loading"><span class="dots"><i></i><i></i><i></i></span>${esc(prettyModel(a.ref))} is reading ${f.pub + f.priv} messages, every private plan and every order. The charts below are ready now.</div>${skel(3)}`
           : a.status === 'error' ? `<div class="an-error">${icon('alert')}<span>The AI write-up failed: ${esc(a.error)}</span><button class="ghost-btn small" data-act="an-retry">${icon('refresh')}<span>Try again</span></button></div>`
-          : `<p class="an-sum dim">${esc(g.winner.pid >= 0 ? `${w.name} ${reasonText(g, g.winner)}` : 'Nobody took land by force, so nobody wins')}. Add an API key in setup and an AI analyst will explain each ruler's strategy here.</p>`}
+          : `<p class="an-sum dim">${esc(`${w.name} ${reasonText(g, g.winner)}`)}. Add an API key in setup and an AI analyst will explain each ruler's strategy here.</p>`}
         <div class="db-cta">${moments.length ? `<button class="primary-btn" data-act="replay">${icon('play')}<span>Replay the ${moments.length} key moves on the map</span></button>` : ''}
           <div class="db-facts"><span><b>${f.rounds}</b> rounds</span><span><b>${f.pub}</b> public</span><span><b>${f.priv}</b> private messages</span><span class="${f.betrayals ? 'red' : ''}"><b>${f.betrayals}</b> betrayal${f.betrayals === 1 ? '' : 's'}</span><span><b>${f.falls}</b> capital${f.falls === 1 ? '' : 's'} fell</span></div></div>
       </div>
@@ -839,7 +837,7 @@
     try {
       if (!c || !c.before) return;
       mv.clearArrows(); mv.clearBubbles(); mv.highlight(-1);
-      Object.assign(mv.view, { own: c.before.own.slice(), troops: c.before.troops.slice(), fort: (c.before.fort || g.fort).slice(), allied: c.before.allied, alive: c.before.alive });
+      Object.assign(mv.view, { own: c.before.own.slice(), troops: c.before.troops.slice(), fort: (c.before.fort || g.fort).slice(), allied: c.before.allied, alive: c.before.alive, caps: c.before.caps });
       feedToRound(m.round);
       mv.wipes.clear();
       await wait(900); if (!live()) return;
@@ -867,7 +865,7 @@
         }
         mv.setTroops(t, after.troops[t]);
       }
-      Object.assign(mv.view, { allied: after.allied, alive: after.alive });
+      Object.assign(mv.view, { allied: after.allied, alive: after.alive, caps: after.caps });
       for (const e of c.events) {
         if (e.type === 'battle' && (e.captured || (m.tids || []).includes(e.tid))) {
           mv.burst(e.tid, e.winner >= 0 ? g.players[e.winner].color : '#e6d9bc', e.capital && e.captured);
@@ -875,6 +873,7 @@
         }
         if (e.type === 'betrayal') { mv.shakeIt(10); mv.ring(e.tid, '#FF5A66'); }
         if (e.type === 'eliminated') mv.shakeIt(8);
+        if (e.type === 'relocated') mv.floater(e.to, 'NEW CAPITAL', '#FFE08A');
       }
       // the words that went with it
       const said = (m.quotes || []).slice(0, 3);
@@ -1069,10 +1068,9 @@
     const lc = E.landCounts(g), tt = E.troopTotals(g);
     const N = g.map.terr.length;
     const alive = g.players.filter(p => p.alive);
-    const top = Math.max(...alive.map(p => p.glory));
-    const leaders = alive.filter(p => p.glory === top);
-    const leader = leaders.length === 1 && top > 0 ? leaders[0].id : -1;
+    // the crown goes to whoever would win if the game ended now
     const order = E.rankings(g);
+    const leader = g.round > 1 && alive.length ? order[0] : -1;
     $('#players').innerHTML = order.map(id => {
       const p = g.players[id];
       const allies = g.players.filter(q => g.allied[p.id][q.id]);
@@ -1229,9 +1227,9 @@
     const p = o >= 0 ? g.players[o] : null;
     const tags = [];
     if (T.capitalOf >= 0 && o === T.capitalOf) tags.push(`Capital of ${esc(p.name)}`);
-    else if (T.capitalOf >= 0) tags.push('Former capital');
+    else if (T.capitalOf >= 0 || T.formerCapital) tags.push('Former capital');
     if (T.rich) tags.push('Gold mine');
-    const fort = (App.mv.view.fort || g.fort)[t], troops = App.mv.view.troops[t], pays = (T.rich || T.capitalOf >= 0) ? E.RICH_INCOME : E.LAND_INCOME;
+    const fort = (App.mv.view.fort || g.fort)[t], troops = App.mv.view.troops[t], pays = (T.rich || T.capitalOf >= 0 || T.formerCapital) ? E.RICH_INCOME : E.LAND_INCOME;
     tip.innerHTML = `<div class="tt-name"><span class="dot" style="background:${p ? p.color : '#E6D9BC'}"></span>${esc(T.name)} <span style="color:var(--dimmer);font-weight:600">T${t + 1}</span></div>
       <div class="tt-row">${p ? esc(p.name) : 'Neutral'} · <b>${troops}</b> soldier${troops === 1 ? '' : 's'}${fort ? ` · fort <b>${fort}</b>` : ''}</div>
       <div class="tt-row">Defense power <b>${troops * (E.BASE_STRENGTH + fort)}</b> <span style="color:var(--dimmer)">(${troops} × ${E.BASE_STRENGTH + fort})</span></div>
@@ -1272,7 +1270,7 @@
         <div><b><i>1</i>Talk</b>Everyone talks at once. Each ruler posts one <strong>public</strong> message, can send up to two <strong>private</strong> messages, and can offer <strong>alliances</strong>. Two rulers who offer each other an alliance become allies. You can read all of it, including their private plans.</div>
         <div><b><i>2</i>Orders</b>Then each ruler secretly spends its gold and gives up to <strong>3 moves</strong>, sending soldiers to a neighboring territory. Everything happens at the same moment.</div>
         <div><b><i>3</i>Battle</b><strong>Power = soldiers × strength.</strong> Every soldier fights at 2, plus the weapons level when attacking or the fort level when defending. The stronger side wins and loses soldiers worth the loser's power.</div>
-        <div><b><i>4</i>Conquer</b>Only battle wins glory: take a territory from another ruler <strong>+1</strong>, beat back an attack of 3+ soldiers <strong>+1</strong>, storm a rival's <strong>capital</strong> <strong>+5</strong> and take its empire and treasury. Neutral land earns no glory. First to the <strong>glory goal</strong> wins, otherwise the most glory after the last round. If nobody fights, <strong>nobody wins</strong>. Attacking an ally is announced as a <strong>betrayal</strong>.</div>
+        <div><b><i>4</i>Conquer</b>Only battle wins glory: take a territory from another ruler <strong>+1</strong>, beat back an attack of 3+ soldiers <strong>+1</strong>, storm a rival's <strong>capital</strong> <strong>+5</strong> and take its empire and treasury. Neutral land earns no glory. First to the <strong>glory goal</strong> wins. Otherwise the game ends after the last round and the <strong>leader wins</strong>: most glory, then land, soldiers, gold. There is always exactly one winner, and the crown shows who it would be right now. Lose your capital and you're out, unless you stormed another capital that same round: then your court moves there. Attacking an ally is announced as a <strong>betrayal</strong>.</div>
       </div>
       <div class="modal-actions"><button class="primary-btn" data-close>Got it</button></div>`);
   }
@@ -1444,14 +1442,11 @@
     const vic = best(x => x.stats.betrayed); aw('Most betrayed', vic, vic && `stabbed ${vic.stats.betrayed} time${vic.stats.betrayed > 1 ? 's' : ''}`);
     const fum = best(x => x.stats.fumbles); aw('Butterfingers', fum, fum && `${fum.stats.fumbles} failed model call${fum.stats.fumbles > 1 ? 's' : ''}`);
     const anyLLM = g.players.some(x => x.kind === 'llm');
-    modal(`<div class="victory${p ? '' : ' stalemate'}" style="--pc:${p ? p.color : '#8a93a8'}">
-      ${p ? `<svg class="v-crown"><use href="#i-crown"/></svg>
+    modal(`<div class="victory" style="--pc:${p.color}">
+      <svg class="v-crown"><use href="#i-crown"/></svg>
       ${avatar(p, 'v-avatar')}
       <h2>${esc(p.name)} wins!</h2>
-      <p class="sub">${esc(p.name)} ${esc(reasonText(g, w))}${p.kind === 'llm' ? ` · ${esc(p.model)}` : ''}</p>`
-      : `<svg class="v-crown"><use href="#i-skull"/></svg>
-      <h2>Stalemate. Nobody wins.</h2>
-      <p class="sub">Not one ruler took land from another in ${g.maxRounds} rounds. Without conquest there is no conqueror.</p>`}
+      <p class="sub">${esc(p.name)} ${esc(reasonText(g, w))}${p.kind === 'llm' ? ` · ${esc(p.model)}` : ''}</p>
       <table class="standings"><thead><tr><th>#</th><th>Ruler</th><th>Glory</th><th>Land</th><th>Army</th><th title="Enemy soldiers destroyed / own soldiers lost">Killed / lost</th><th>Betrayals</th>${anyLLM ? '<th>Cost</th>' : ''}<th></th></tr></thead><tbody>
       ${order.map((id, i) => { const q = g.players[id]; const u = App.usage[id]; return `<tr><td>${i + 1}</td><td class="nm"><i style="--c:${q.color}"></i>${esc(q.name)} <small>${esc(subtitle(q))} · ${esc(E.doctrineOf(g, id).label)}</small></td><td class="gold"><b>${q.glory}</b></td><td>${lc[id]}</td><td>${tt[id]} <small class="dim">w${q.weapons}</small></td><td>${q.stats.killed} / ${q.stats.fallen}</td><td>${q.stats.betrayals}</td>${anyLLM ? `<td>${u ? '$' + u.cost.toFixed(3) : '–'}</td>` : ''}<td style="color:${q.alive ? 'var(--green)' : 'var(--red)'}">${q.alive ? 'alive' : 'out R' + q.out.round}</td></tr>`; }).join('')}
       </tbody></table>

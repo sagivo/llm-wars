@@ -618,7 +618,6 @@ details.more summary { cursor: pointer; color: var(--dim); font-size: 12.5px; fo
 .glory-chip svg { width: 11px; height: 11px; }
 .standings td.gold b { color: var(--gold); }
 .an-stats .gold b { color: var(--gold); }
-.victory.stalemate .v-crown { color: var(--dim); filter: none; }
 
 /* economy: gold, soldiers, forts, weapons */
 .pstats { gap: 10px; flex-wrap: wrap; }

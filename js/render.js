@@ -487,7 +487,8 @@
       const t = this.s.map.terr[i];
       const own = this.view.own[i];
       const [x, y] = this.centerOf(i);
-      const isCap = t.capitalOf >= 0 && own === t.capitalOf;
+      // a replay shows the capitals as they were in that round; live play uses the current ones
+      const isCap = this.view.caps ? own >= 0 && this.view.caps[own] === i : t.capitalOf >= 0 && own === t.capitalOf;
       const r = isCap ? R * 1.18 : R;
       const pulse = this.pulses.get(i);
       const pk = pulse ? 1 + 0.25 * Math.sin(Math.min(1, (this.now() - pulse.t0) / 700) * Math.PI) : 1;

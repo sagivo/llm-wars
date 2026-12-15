@@ -37,7 +37,7 @@ Attacking an ally is allowed, but it's announced to everyone as a **betrayal**. 
 
 The screen is built to be watched like TV, phone first, and shows only what tells the story:
 
-- **A scoreboard, a map and one caption.** The scoreboard has each ruler's name, glory and lies told, with a crown on whoever would win right now. The map shows the rulers' armies (a shield with the soldier count), capitals, gold mines, and an alliance line only while the story is about both allies. The caption under it shows one moment at a time: who said what to whom, an alliance, a battle, an elimination.
+- **A scoreboard, a map and one caption.** The scoreboard has each ruler's name, glory and lies told, with a crown on whoever would win right now. The map shows the rulers' armies (soldiers under a banner, with the head count), capitals, gold mines, and an alliance line only while the story is about both allies. The caption under it shows one moment at a time: who said what to whom, an alliance, a battle, an elimination.
 - **Edited like a broadcast.** Each ruler gets at most two moments per round, lies first, then bluffs, then its public speech. Routine pitches, secret plans, spending and quiet orders stay in the transcript. A round takes about half a minute at 1×. Tap the caption to skip ahead, or play at 2× or 4×.
 - **Lies are stamped.** Every message carries the sender's own secret label (honest, bluff or lie), and lies get a red LIE stamp. A whisper followed by an attack on the same ruler counts as a lie even if the model never admitted it, and a "Caught lying" card replays the exact words right before the armies land.
 - **The camera follows the action.** Battles zoom in before the blow lands, and the scoreboard counts glory up one battle at a time so it never spoils the round.
@@ -46,6 +46,14 @@ The screen is built to be watched like TV, phone first, and shows only what tell
 When you play yourself, the map adds neutral militia and fort levels, since you need them to plan attacks.
 
 On a desktop the same beats play over the map, with the rulers on the left and the transcript on the right.
+
+**Map styles.** The palette button in the top bar switches how the island is drawn, with a live preview of each style. Your choice is remembered, and `?theme=<id>` in the URL picks one directly:
+
+- **Medieval** (default): a painted landscape with forests, hills, snowy peaks, lakes, rivers, roads and farmland. Towns grow walls and towers as they are fortified, capitals are castles flying their ruler's banner, and armies are ranks of soldiers.
+- **Parchment**: the same land inked on an old map, with wax seals for armies.
+- **Classic**: the original flat look, with shields and counters.
+
+The landscape is generated from the island's seed, so it's identical for everyone watching the same match. It's scenery only: the rules never look at it.
 
 ## After the game: the analysis
 
@@ -72,6 +80,7 @@ Keys stay in your browser (localStorage). They are sent with each call, either d
 ```bash
 node server.mjs              # http://localhost:8787  (static site + /api/chat proxy)
 node test/engine.test.mjs    # 56 engine tests
+node test/terrain.test.mjs   # landscape and map-theme tests
 ```
 
 **Deploy:** Cloudflare Pages is connected to this repo and redeploys on every merge to `main` (other branches and PRs get preview URLs). There's no build step; `functions/api/chat.js` becomes the `/api/chat` proxy.
@@ -81,8 +90,50 @@ node test/engine.test.mjs    # 56 engine tests
 | Path | What it is |
 |---|---|
 | `js/engine.js` | Pure, deterministic rules: island generation (relaxed Voronoi cells with shared wiggly borders), the gold economy, combat, alliances, the bot AI and its spending doctrines, prompts, parsing and validation, plus the per-round match record, key moments, rivalries and the analyst prompt. No DOM, no network. |
-| `js/render.js` | Canvas map: island, shallows and beaches, territory wipes, army shields, militia, gold mines, a zooming camera that follows the action, marching armies, arrows, bursts, envelopes, alliance chains, speech bubbles. |
+| `js/render.js` | Canvas map core: the zooming camera that follows the action, cached terrain layers, territory wipes, selection, effect timing and speech bubbles. Everything it draws is delegated to the active map theme. |
+| `js/terrain.js` | Pure, deterministic landscape generated from the map: height and biomes, forests, hills and peaks, lakes, rivers that run to the sea, roads between towns, farmland, ships. No DOM. |
+| `js/themes/` | Map styles. `index.js` is the theme registry and shared drawing helpers; `classic.js`, `medieval.js` and `parchment.js` are the built-in styles. |
 | `js/ui.js` | Match flow and the beat-by-beat broadcast (a pausable game clock drives every animation and reading time), scoreboard, war-room transcript and lies filter, rulers panel, human play, setup, victory screen, post-game analysis and replay. |
 | `js/llm.js` | Provider table, direct and proxy transport, retries, cost estimates. |
 | `functions/api/chat.js` | Same-origin model proxy (Cloudflare Pages Function). |
 | `server.mjs` | Zero-dependency local server that mounts the same proxy. |
+
+## Adding a map theme
+
+A theme decides how everything on the map looks; the camera, animation timing and game state come from the core. To add one:
+
+1. Create `js/themes/<id>.js` and register it. Start from an existing theme and override only what you want to change:
+
+   ```js
+   MapThemes.register({
+     id: 'winter',
+     name: 'Winter',
+     blurb: 'Frozen lakes and snowbound castles.',
+     extends: 'medieval',                       // inherit everything you don't override
+     swatch: ['#dfe9f2', '#6d8aa6', '#2e4a66'], // colors for the style picker card
+     backdrop: '#20384f',
+     palette: { grass: '#e8eef3', forestFloor: '#c9d6df' }, // merged over the parent's palette
+     drawSite(ctx, v, site) {
+       MapThemes.get('medieval').drawSite.call(this, ctx, v, site);
+       // ...then add snow on the roofs
+     },
+   });
+   ```
+
+2. Add `<script src="js/themes/<id>.js"></script>` to `index.html`, after `js/themes/index.js` and the theme it extends, and before `js/render.js`.
+3. Open `/?theme=<id>`, or pick it with the palette button, then run `node test/terrain.test.mjs` to check it loads and every hook resolves.
+
+**Hooks** (any you leave out come from the parent theme):
+
+| Hook | Draws |
+|---|---|
+| `buildBase(g, v)`, `buildTop(g, v)` | Static layers, cached until the map or view size changes: sea and ground under the ruler colors, then scenery above them (trees, mountains). `v.terrain` has the generated landscape. |
+| `drawWater(ctx, v)` | Animated water each frame (foam, ships). |
+| `paintOwner(ctx, v, i, p)`, `paintOwnerOver(...)` | Tinting territory `i` in ruler `p`'s color, under and over the scenery layer. |
+| `drawBorders(ctx, v)` | Borders between territories and realms. |
+| `drawSite(ctx, v, site)`, `drawLabel(ctx, v, site)` | A territory's town or castle, army, gold mine and crown, and its name. |
+| `drawArrow`, `drawAlliance`, `drawLetter`, `drawThinking` | Planned and live attacks, alliance links, private messages in flight, and rulers who are still thinking. |
+| `fx.march`, `fx.burst`, `fx.float`, `fx.ring`, `fx.env` | Marching armies, battles, floating score text, pulses, letters. |
+| `legendIcon(ctx, kind, size)` | The map-key icons (`army`, `capital`, `mine`, `alliance`, `militia`, `fort`). |
+
+To call the parent's version of a hook, name the parent explicitly (`MapThemes.get('medieval').drawSite.call(this, ...)`), not through `this`, because your theme may itself be extended. `js/themes/index.js` documents the view API themes draw with (`v.toScreen`, `v.at` for upright sprites when the map is rotated on phones, `v.lightDir`, colors and more), plus helpers in `MapThemes.util`. If a theme throws while drawing, the map logs the error and falls back to Classic, so a broken theme can't break a match.

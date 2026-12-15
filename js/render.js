@@ -1,19 +1,28 @@
-/* LLM Wars — map renderer. A canvas island with animated effects, plus an HTML layer for speech bubbles.
+/* LLM Wars — map renderer core. A canvas island with animated effects, plus an HTML layer for speech bubbles.
  * The renderer never reads game rules; the controller feeds it a display state (owner + troops per territory)
  * and fires effects as the round plays out. All animation runs on the controller's game clock, so pause and
  * speed apply to everything.
+ *
+ * This file owns the camera, picking, timing and state. Every pixel of art comes from the active map theme
+ * (js/themes/*.js), so the same match can be shown as a painted medieval kingdom, a parchment chart or the
+ * classic flat map.
+ *
+ * Theme-facing API (what a theme hook may read or call on `v`):
+ *   v.s, v.view {own, troops, fort, allied?, alive?, caps?}, v.detail (a human is playing: show militia and forts)
+ *   v.terrain     the world's features (lakes, rivers, trees, peaks, fields...), see js/terrain.js
+ *   v.paths[i], v.island, v.coast, v.borderPaths[j]   Path2D in world units
+ *   v.W, v.H (css px), v.dpr, v.rot (0 or π/2), v.baseScale, v.scale (css px per world unit, with zoom), v.px (= 1/scale)
+ *   v.R           base size of a territory's marker in css px (grows when zoomed)
+ *   v.t (game clock ms), v.rt (real ms), v.marks (Map tid → color), v.hl / v.spot
+ *   v.colorOf(p), v.darkOf(p), v.toScreen(x, y), v.curve(a, b, bend), v.curvePt(c, t), v.lightDir()
+ *   while building layers: v.lw(g) world transform, v.lsc(g) css-px transform, v.lat(g, wx, wy, s) upright sprite
+ *     at a world point (1 unit = s css px, default one world unit), v.lpt(wx, wy) → css px, v.ls (layer scale)
+ *   every frame: v.wt(ctx) world transform, v.st(ctx) css-px transform, v.at(ctx, x, y, s) css px origin at x, y
  */
 (function () {
   'use strict';
-  const NEUTRAL = '#E6D9BC';
-  const NEUTRAL_BADGE = '#8C8068';
   const TAU = Math.PI * 2;
-  const ease = t => (t < 0 ? 0 : t > 1 ? 1 : 1 - Math.pow(1 - t, 3));
-  const easeIO = t => (t < 0 ? 0 : t > 1 ? 1 : t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-
-  function hexToRgb(h) { const n = parseInt(h.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
-  function rgba(h, a) { const [r, g, b] = hexToRgb(h); return `rgba(${r},${g},${b},${a})`; }
-  function mix(h1, h2, t) { const a = hexToRgb(h1), b = hexToRgb(h2); return `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * t)).join(',')})`; }
+  const { ease, rgba, mix } = MapThemes.util;
 
   class MapView {
     constructor(canvas, opts) {
@@ -41,9 +50,12 @@
       this.allyFocus = new Set();        // whose alliances to draw right now (all of them when this.detail)
       this.lastFrame = 0;
       this.dpr = 1;
+      this.ls = 1;
+      this._sx = 0; this._sy = 0;
       this.hitCtx = document.createElement('canvas').getContext('2d');
       this.pad = Object.assign({ t: 30, r: 30, b: 70, l: 30 }, this.opts.pad || {});
       this._raf = null;
+      this.setTheme(this.opts.theme || MapThemes.DEFAULT);
       this._bind();
       this.ro = new ResizeObserver(() => this.resize());
       this.ro.observe(canvas.parentElement);
@@ -61,6 +73,40 @@
       });
       this.cv.addEventListener('mouseleave', () => { this.hover = -1; if (this.opts.onHover) this.opts.onHover(-1); });
       this.cv.addEventListener('click', e => { const [x, y] = pos(e); const t = this.pick(x, y); if (this.opts.onClick) this.opts.onClick(t, x, y); });
+    }
+
+    // ─────────── themes ───────────
+    setTheme(id) {
+      const th = MapThemes.get(id);
+      this.theme = th; this.themeId = th.id;
+      if (this.opts.applyCss !== false) {
+        const b = document.body;
+        b.dataset.mapTheme = th.id;
+        for (const k of this._cssKeys || []) b.style.removeProperty(k);
+        this._cssKeys = Object.keys(th.css || {});
+        for (const [k, val] of Object.entries(th.css || {})) b.style.setProperty(k, val);
+      }
+      if (this.s && this.W) this._buildLayers();
+      // labels and numbers use the theme's fonts: redraw the static art once they arrive
+      const fonts = th.fonts || [];
+      if (fonts.length && document.fonts && document.fonts.load) {
+        Promise.all(fonts.map(f => document.fonts.load(f).catch(() => null))).then(() => {
+          if (this.theme !== th) return;
+          if (this.s && this.W) this._buildLayers();
+          if (this.opts.onThemeReady) this.opts.onThemeReady(th);
+        });
+      } else if (this.opts.onThemeReady) setTimeout(() => this.opts.onThemeReady(th), 0);
+      return th;
+    }
+    // the world's terrain features, computed once per map and shared by every theme
+    get terrain() { return this.s && window.Terrain ? Terrain.build(this.s.map, this.s.seed) : null; }
+    // a theme's legend icon as a data URL, for the HTML map key
+    legendIcon(kind, size) {
+      const s = size || 18, d = 2, c = document.createElement('canvas');
+      c.width = c.height = s * d;
+      const g = c.getContext('2d'); g.scale(d, d);
+      try { if (this.theme.legendIcon) this.theme.legendIcon(g, kind, s); } catch (e) { console.warn('map theme legend icon failed:', kind, e); }
+      return c.toDataURL();
     }
 
     setGame(s) {
@@ -123,6 +169,7 @@
       const tx = this.V[0] - z * c.cx, ty = this.V[1] - z * c.cy;
       this.M = { a: B.a * z, b: B.b * z, c: B.c * z, d: B.d * z, e: B.e * z + tx, f: B.f * z + ty };
       this.scale = this.baseScale * z;
+      this.px = 1 / this.scale;
       this.camX = { z, tx, ty };
     }
     // frame these territories (null: back to the whole island)
@@ -168,85 +215,48 @@
     }
     centerOf(t) { const c = this.s.map.terr[t].c; return this.toScreen(c[0], c[1]); }
 
-    _worldCtx(ctx) { const m = this.B, d = this.dpr; ctx.setTransform(d * m.a, d * m.b, d * m.c, d * m.d, d * m.e, d * m.f); }
+    // ─────────── transforms for themes ───────────
+    wt(ctx) { this._wt(ctx, this._sx, this._sy); }
+    st(ctx) { ctx.setTransform(this.dpr, 0, 0, this.dpr, this._sx, this._sy); }
+    at(ctx, x, y, s) { const d = this.dpr * (s || 1); ctx.setTransform(d, 0, 0, d, this.dpr * x + this._sx, this.dpr * y + this._sy); }
+    lw(g) { const m = this.B, k = this.dpr * this.ls; g.setTransform(k * m.a, k * m.b, k * m.c, k * m.d, k * m.e, k * m.f); }
+    lsc(g) { const k = this.dpr * this.ls; g.setTransform(k, 0, 0, k, 0, 0); }
+    lpt(wx, wy) { const m = this.B; return [m.a * wx + m.c * wy + m.e, m.b * wx + m.d * wy + m.f]; }
+    lat(g, wx, wy, s) {
+      const k = this.dpr * this.ls, [X, Y] = this.lpt(wx, wy), sc = k * (s == null ? this.baseScale : s);
+      g.setTransform(sc, 0, 0, sc, X * k, Y * k);
+    }
+    // the direction light comes from (screen top-left), in world units: hillshading stays right when the island is turned
+    lightDir() { const B = this.B, det = B.a * B.d - B.b * B.c, sx = -0.62, sy = -0.78; return [(B.d * sx - B.c * sy) / det * this.baseScale, (-B.b * sx + B.a * sy) / det * this.baseScale]; }
 
     _buildLayers() {
+      const th = this.theme;
       const W = this.cv.width, H = this.cv.height;
-      const mk = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; return c; };
-      // background: sea, shallows, island shadow, beach
-      const bg = mk(); const g = bg.getContext('2d');
-      const grad = g.createRadialGradient(W * 0.5, H * 0.45, 0, W * 0.5, H * 0.5, Math.max(W, H) * 0.75);
-      grad.addColorStop(0, '#15567a'); grad.addColorStop(0.55, '#0d3a57'); grad.addColorStop(1, '#071c2e');
-      g.fillStyle = grad; g.fillRect(0, 0, W, H);
-      // faint sea texture
-      const rng = mulberry(7);
-      g.globalAlpha = 0.05; g.strokeStyle = '#bfe9ff'; g.lineWidth = 1 * this.dpr;
-      for (let i = 0; i < 140; i++) {
-        const x = rng() * W, y = rng() * H, l = (10 + rng() * 26) * this.dpr;
-        g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + l / 2, y - 3 * this.dpr, x + l, y); g.stroke();
-      }
-      g.globalAlpha = 1;
-      this._worldCtx(g);
-      const px = 1 / this.baseScale;
-      g.lineJoin = 'round'; g.lineCap = 'round';
-      for (const [w, a] of [[46, 0.05], [30, 0.07], [18, 0.1], [10, 0.14]]) { g.strokeStyle = `rgba(120,220,235,${a})`; g.lineWidth = w * px; g.stroke(this.coast); }
-      g.save(); if (this.rot) g.translate(9 * px, 0); else g.translate(0, 9 * px); g.fillStyle = 'rgba(2,10,20,0.45)'; g.fill(this.island); g.restore();
-      g.strokeStyle = '#EAD9A8'; g.lineWidth = 7 * px; g.stroke(this.coast);
-      g.strokeStyle = 'rgba(255,255,255,0.55)'; g.lineWidth = 1.4 * px;
-      g.save(); g.translate(0, 0); g.stroke(this.coast); g.restore();
-      this.bgLayer = bg;
-
-      // overlay: inner shading, texture, decorations (owner-independent)
-      const ov = mk(); const o = ov.getContext('2d');
-      this._worldCtx(o);
-      const opx = 1 / this.baseScale;
-      o.lineJoin = 'round';
-      const terr = this.s.map.terr;
-      terr.forEach((t, i) => {
-        o.save(); o.clip(this.paths[i]);
-        o.strokeStyle = 'rgba(0,0,0,0.16)'; o.lineWidth = 10 * opx; o.stroke(this.paths[i]);
-        o.strokeStyle = 'rgba(255,255,255,0.13)'; o.lineWidth = 3 * opx; o.stroke(this.paths[i]);
-        // gold mines get a warm inner rim (plus a coin on top, drawn with the armies)
-        if (t.rich) { o.strokeStyle = 'rgba(255,214,107,0.4)'; o.lineWidth = 6 * opx; o.stroke(this.paths[i]); }
-        const lg = o.createLinearGradient(t.c[0] - 60, t.c[1] - 60, t.c[0] + 60, t.c[1] + 60);
-        lg.addColorStop(0, 'rgba(255,255,255,0.10)'); lg.addColorStop(1, 'rgba(0,0,0,0.08)');
-        o.fillStyle = lg; o.fill(this.paths[i]);
-        o.restore();
-      });
-      const r2 = mulberry(11);
-      for (const t of terr) for (const [x, y] of t.decor) this._decor(o, t.kind, x, y, r2);
-      this.ovLayer = ov;
+      if (!W || !H) return;
+      // static art gets extra resolution so it stays crisp when the camera zooms in (within a memory budget)
+      this.ls = th.layerScale ? th.layerScale : Math.max(1, Math.min(th.maxLayerScale || 1.6, Math.sqrt((th.layerBudget || 7e6) / (W * H))));
+      const LW = Math.round(W * this.ls), LH = Math.round(H * this.ls);
+      const mk = () => { const c = document.createElement('canvas'); c.width = LW; c.height = LH; return c; };
+      const t0 = performance.now();
+      try {
+        const base = mk(), g = base.getContext('2d');
+        g.lineJoin = 'round'; g.lineCap = 'round';
+        th.buildBase(g, this);
+        let top = null;
+        if (th.buildTop) { top = mk(); const o = top.getContext('2d'); o.lineJoin = 'round'; o.lineCap = 'round'; th.buildTop(o, this); }
+        this.baseLayer = base; this.topLayer = top;
+      } catch (e) { this._themeFailed(e); return; }
+      this.buildMs = performance.now() - t0;
+    }
+    // a theme that throws (say, one you are writing) falls back to the classic look instead of breaking the map
+    _themeFailed(e) {
+      if (this.themeId === 'classic') throw e;
+      console.error(`Map theme "${this.themeId}" failed, falling back to classic:`, e);
+      this.setTheme('classic');
     }
 
-
-    _decor(g, kind, x, y, rng) {
-      const s = 1;
-      g.save(); g.translate(x, y);
-      if (kind === 'forest') {
-        for (const [dx, dy, r] of [[-3.5, 1, 4], [3, 0, 4.6], [0, -3, 4.2]].slice(0, 2 + Math.floor(rng() * 2))) {
-          g.fillStyle = 'rgba(0,0,0,0.20)'; g.beginPath(); g.arc(dx + 0.8, dy + 1.2, r * s, 0, TAU); g.fill();
-          g.fillStyle = 'rgba(255,255,255,0.16)'; g.beginPath(); g.arc(dx - 0.6, dy - 0.8, r * 0.75 * s, 0, TAU); g.fill();
-        }
-      } else if (kind === 'hills') {
-        g.strokeStyle = 'rgba(0,0,0,0.22)'; g.lineWidth = 1.6; g.lineCap = 'round';
-        g.beginPath(); g.arc(-3, 2, 5, Math.PI * 1.1, Math.PI * 1.9); g.stroke();
-        g.beginPath(); g.arc(4, 3, 4, Math.PI * 1.1, Math.PI * 1.9); g.stroke();
-      } else if (kind === 'mountains') {
-        g.fillStyle = 'rgba(0,0,0,0.22)';
-        g.beginPath(); g.moveTo(-8, 5); g.lineTo(-1, -7); g.lineTo(6, 5); g.closePath(); g.fill();
-        g.fillStyle = 'rgba(255,255,255,0.5)';
-        g.beginPath(); g.moveTo(-3.4, -3); g.lineTo(-1, -7); g.lineTo(1.4, -3); g.closePath(); g.fill();
-        g.fillStyle = 'rgba(0,0,0,0.14)';
-        g.beginPath(); g.moveTo(2, 5); g.lineTo(6, -2); g.lineTo(10, 5); g.closePath(); g.fill();
-      } else {
-        g.strokeStyle = 'rgba(0,0,0,0.16)'; g.lineWidth = 1.2; g.lineCap = 'round';
-        for (const dx of [-3, 0, 3]) { g.beginPath(); g.moveTo(dx, 3); g.lineTo(dx + (dx > 0 ? 1.5 : dx < 0 ? -1.5 : 0), -2); g.stroke(); }
-      }
-      g.restore();
-    }
-
-    colorOf(p) { return p < 0 ? NEUTRAL : this.s.players[p].color; }
-    darkOf(p) { return p < 0 ? NEUTRAL_BADGE : this.s.players[p].dark; }
+    colorOf(p) { return p < 0 ? this.theme.palette.neutral : this.s.players[p].color; }
+    darkOf(p) { return p < 0 ? this.theme.palette.neutralDark : this.s.players[p].dark; }
 
     // ─────────── effects API ───────────
     setOwner(t, p, origin) {
@@ -274,7 +284,7 @@
       for (let i = 0; i < 14; i++) { const a = Math.random() * TAU, v = 35 * (0.4 + Math.random()); parts.push([Math.cos(a) * v, Math.sin(a) * v, Math.random()]); }
       this.fx.push({ k: 'burst', x, y, color, parts, t0: this.now(), dur: 650 });
     }
-    floater(t, text, color, dy) { const c = this.s.map.terr[t].c; this.fx.push({ k: 'float', x: c[0], y: c[1], text, color: color || '#fff', t0: this.now(), dur: 1300 }); }
+    floater(t, text, color) { const c = this.s.map.terr[t].c; this.fx.push({ k: 'float', x: c[0], y: c[1], text, color: color || '#fff', t0: this.now(), dur: 1300 }); }
     envelope(fromT, toT, color, dur, priv) { this.fx.push({ k: 'env', from: fromT, to: toT, color, t0: this.now(), dur: dur || 1100, priv }); }
     ring(t, color) { const c = this.s.map.terr[t].c; this.fx.push({ k: 'ring', x: c[0], y: c[1], color, t0: this.now(), dur: 900 }); }
     shakeIt(a) { this.shake = { t0: this.now(), amp: a }; }
@@ -307,6 +317,7 @@
     // ─────────── frame ───────────
     start() { if (this._raf) return; const loop = () => { this._raf = requestAnimationFrame(loop); this.draw(); }; loop(); }
     stop() { cancelAnimationFrame(this._raf); this._raf = null; }
+    destroy() { this.stop(); this.ro.disconnect(); this.clearBubbles(); this.baseLayer = this.topLayer = null; }
 
     curve(a, b, bend) {
       const [x0, y0] = this.s.map.terr[a].c, [x1, y1] = this.s.map.terr[b].c;
@@ -316,53 +327,61 @@
     }
     curvePt(c, t) { const u = 1 - t; return [u * u * c.x0 + 2 * u * t * c.cx + t * t * c.x1, u * u * c.y0 + 2 * u * t * c.cy + t * t * c.y1]; }
 
-    draw() {
-      if (!this.s || !this.bgLayer) return;
-      const ctx = this.ctx, now = this.now(), rnow = performance.now();
-      this._stepCam(Math.min(100, rnow - (this.lastFrame || rnow)));
-      this.lastFrame = rnow;
-      const px = 1 / this.scale;
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      let sx = 0, sy = 0;
-      if (this.shake.amp) {
-        const k = 1 - (now - this.shake.t0) / 500;
-        if (k > 0) { sx = (Math.random() - 0.5) * this.shake.amp * k * this.dpr; sy = (Math.random() - 0.5) * this.shake.amp * k * this.dpr; } else this.shake.amp = 0;
-      }
-      const cz = this.camX, d = this.dpr;
-      const layer = img => { ctx.setTransform(cz.z, 0, 0, cz.z, d * cz.tx + sx, d * cz.ty + sy); ctx.drawImage(img, 0, 0); };
-      ctx.fillStyle = '#071c2e'; ctx.fillRect(0, 0, this.cv.width, this.cv.height);
-      layer(this.bgLayer);
-      this._wt(ctx, sx, sy);
-      // foam ripple
-      const ph = (rnow / 2600) % 1;
-      ctx.lineJoin = 'round';
-      ctx.strokeStyle = `rgba(220,248,255,${0.16 * (1 - ph)})`; ctx.lineWidth = (8 + ph * 22) * px; ctx.stroke(this.coast);
+    _layer(img) {
+      const cz = this.camX, d = this.dpr, k = cz.z / this.ls;
+      this.ctx.setTransform(k, 0, 0, k, d * cz.tx + this._sx, d * cz.ty + this._sy);
+      this.ctx.drawImage(img, 0, 0);
+    }
 
-      const terr = this.s.map.terr;
-      // fills
+    // paint every territory's owner look; last: this is the final pass, so finished capture wipes can go
+    _paintOwners(ctx, paint, now, last) {
+      const terr = this.s.map.terr, th = this.theme;
+      this.wt(ctx);
       for (let i = 0; i < terr.length; i++) {
         const w = this.wipes.get(i);
-        const own = this.view.own[i];
         if (w) {
-          const k = easeIO((now - w.t0) / w.dur);
-          ctx.fillStyle = this.colorOf(w.from); ctx.fill(this.paths[i]);
+          const k = MapThemes.util.easeIO((now - w.t0) / w.dur);
+          const disc = new Path2D(); disc.arc(w.o[0], w.o[1], 4 + k * 160, 0, TAU);
           ctx.save(); ctx.clip(this.paths[i]);
-          ctx.beginPath(); ctx.arc(w.o[0], w.o[1], 4 + k * 160, 0, TAU); ctx.fillStyle = this.colorOf(w.to); ctx.fill();
+          ctx.save(); const outside = new Path2D(this.paths[i]); outside.addPath(disc); ctx.clip(outside, 'evenodd'); paint.call(th, ctx, this, i, w.from); ctx.restore();
+          ctx.clip(disc); paint.call(th, ctx, this, i, w.to);
           ctx.restore();
-          if (k >= 1) this.wipes.delete(i);
-        } else { ctx.fillStyle = this.colorOf(own); ctx.fill(this.paths[i]); }
+          if (k >= 1 && last) this.wipes.delete(i);
+        } else paint.call(th, ctx, this, i, this.view.own[i]);
       }
-      layer(this.ovLayer);
-      this._wt(ctx, sx, sy);
-      // borders
-      ctx.lineCap = 'round';
-      this.s.map.borders.forEach((b, i) => {
-        const oa = this.view.own[b.a], ob = this.view.own[b.b];
-        if (oa === ob) { ctx.strokeStyle = oa < 0 ? 'rgba(120,100,60,0.35)' : 'rgba(0,0,0,0.18)'; ctx.lineWidth = 1 * px; ctx.setLineDash([3 * px, 3 * px]); }
-        else { ctx.strokeStyle = 'rgba(25,20,35,0.55)'; ctx.lineWidth = 2.2 * px; ctx.setLineDash([]); }
-        ctx.stroke(this.borderPaths[i]);
-      });
+    }
+
+    draw() {
+      try { this._frame(); } catch (e) { this._themeFailed(e); }
+    }
+    _frame() {
+      if (!this.s || !this.baseLayer) return;
+      const ctx = this.ctx, th = this.theme, now = this.now(), rnow = performance.now();
+      this._stepCam(Math.min(100, rnow - (this.lastFrame || rnow)));
+      this.lastFrame = rnow;
+      this.t = now; this.rt = rnow;
+      const px = this.px;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      this._sx = 0; this._sy = 0;
+      if (this.shake.amp) {
+        const k = 1 - (now - this.shake.t0) / 500;
+        if (k > 0) { this._sx = (Math.random() - 0.5) * this.shake.amp * k * this.dpr; this._sy = (Math.random() - 0.5) * this.shake.amp * k * this.dpr; } else this.shake.amp = 0;
+      }
+      ctx.fillStyle = th.backdrop || '#071c2e'; ctx.fillRect(0, 0, this.cv.width, this.cv.height);
+      this._layer(this.baseLayer);
+      ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+      if (th.drawWater) { this.wt(ctx); th.drawWater(ctx, this); }
+
+      const terr = this.s.map.terr;
+      // who owns what: the theme paints each territory; a captured one is wiped over in a growing circle
+      this._paintOwners(ctx, th.paintOwner, now, !th.paintOwnerOver);
+      if (this.topLayer) this._layer(this.topLayer);
+      if (th.paintOwnerOver) this._paintOwners(ctx, th.paintOwnerOver, now, true);
+      this.wt(ctx);
+      ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+      th.drawBorders(ctx, this);
       ctx.setLineDash([]);
+      this.wt(ctx);
       // hover / selection
       if (this.selected >= 0) {
         ctx.strokeStyle = '#fff'; ctx.lineWidth = 3.5 * px; ctx.stroke(this.paths[this.selected]);
@@ -396,8 +415,8 @@
         for (let i = 0; i < terr.length; i++) {
           const o = this.view.own[i];
           if (o === focus) continue;
-          const dimmer = sp && sp.to.includes(o) ? 0.18 : 0.5;
-          ctx.fillStyle = `rgba(6,12,26,${dimmer * a})`; ctx.fill(this.paths[i]);
+          const dimmer = (sp && sp.to.includes(o) ? 0.36 : 1) * (th.dimAlpha != null ? th.dimAlpha : 0.5);
+          ctx.fillStyle = rgba(th.dim || '#060C1A', dimmer * a); ctx.fill(this.paths[i]);
         }
         ctx.strokeStyle = `rgba(255,255,255,${0.85 * a})`; ctx.lineWidth = 2.2 * px;
         for (let i = 0; i < terr.length; i++) if (this.view.own[i] === focus) ctx.stroke(this.paths[i]);
@@ -414,17 +433,7 @@
             ctx.strokeStyle = rgba(fp.color, a); ctx.lineWidth = 3 * px; ctx.setLineDash([7 * px, 6 * px]); ctx.lineDashOffset = -rnow / 40 * px;
             ctx.beginPath(); pts.forEach(([x, y], j) => (j ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke();
             ctx.setLineDash([]);
-            if (k >= 1) {
-              const [mx, my] = this.curvePt(c, 0.5);
-              ctx.globalAlpha = a;
-              ctx.fillStyle = '#FFF6DD'; ctx.beginPath(); ctx.arc(mx, my, 9 * px, 0, TAU); ctx.fill();
-              ctx.strokeStyle = fp.color; ctx.lineWidth = 2 * px; ctx.stroke();
-              ctx.fillStyle = '#5b4300';
-              ctx.fillRect(mx - 3.5 * px, my - 1 * px, 7 * px, 5.5 * px);
-              ctx.strokeStyle = '#5b4300'; ctx.lineWidth = 1.5 * px;
-              ctx.beginPath(); ctx.arc(mx, my - 1.5 * px, 2.4 * px, Math.PI, 0); ctx.stroke();
-              ctx.globalAlpha = 1;
-            }
+            if (k >= 1) { const [mx, my] = this.curvePt(c, 0.5); th.drawLetter(ctx, this, mx, my, fp.color, a); this.wt(ctx); }
           }
         }
       }
@@ -435,48 +444,50 @@
         // watching, an alliance is drawn only while the story is about both of its members
         const af = this.detail ? null : this.allyFocus;
         if (af && !(af.has(a.id) && af.has(b.id))) continue;
-        const ca = terr[a.capital].c, cb = terr[b.capital].c;
-        const lg = ctx.createLinearGradient(ca[0], ca[1], cb[0], cb[1]);
-        lg.addColorStop(0, a.color); lg.addColorStop(1, b.color);
-        ctx.strokeStyle = 'rgba(10,10,20,0.35)'; ctx.lineWidth = 5 * px; ctx.setLineDash([]);
-        const mx = (ca[0] + cb[0]) / 2, my = (ca[1] + cb[1]) / 2 - Math.hypot(cb[0] - ca[0], cb[1] - ca[1]) * 0.15;
-        ctx.beginPath(); ctx.moveTo(ca[0], ca[1]); ctx.quadraticCurveTo(mx, my, cb[0], cb[1]); ctx.stroke();
-        ctx.strokeStyle = lg; ctx.lineWidth = 2.5 * px; ctx.setLineDash([7 * px, 6 * px]); ctx.lineDashOffset = -rnow / 60 * px;
-        ctx.beginPath(); ctx.moveTo(ca[0], ca[1]); ctx.quadraticCurveTo(mx, my, cb[0], cb[1]); ctx.stroke();
-        ctx.setLineDash([]);
-        this._chain(ctx, mx * 0.5 + (ca[0] + cb[0]) / 4, my * 0.5 + (ca[1] + cb[1]) / 4, px);
+        this.wt(ctx); th.drawAlliance(ctx, this, a, b);
       }
       // arrows (persistent) and planned
-      for (const a of this.arrows) this._arrow(ctx, a, now, px, false);
-      for (const a of this.planned) this._arrow(ctx, Object.assign({ t0: 0, dur: 1 }, a), now, px, true);
-      // badges
-      ctx.setTransform(this.dpr, 0, 0, this.dpr, sx, sy);
-      const R = Math.max(11, Math.min(19 + (this.cam.z - 1) * 7, this.scale * 17));
+      for (const a of this.arrows) { const k = ease((now - a.t0) / a.dur); if (k > 0) { this.wt(ctx); th.drawArrow(ctx, this, a, k, false); } }
+      for (const a of this.planned) { this.wt(ctx); th.drawArrow(ctx, this, a, 1, true); }
+      // what stands on each territory, back to front so nearer things overlap farther ones
+      this.R = Math.max(11, Math.min(19 + (this.cam.z - 1) * 7, this.scale * 17));
+      const sites = [];
       for (let i = 0; i < terr.length; i++) {
         const target = this.view.troops[i];
         this.shown[i] += (target - this.shown[i]) * 0.18;
         if (Math.abs(target - this.shown[i]) < 0.05) this.shown[i] = target;
-        this._badge(ctx, i, R, rnow);
+        const own = this.view.own[i], t = terr[i];
+        const [x, y] = this.centerOf(i);
+        const pulse = this.pulses.get(i);
+        sites.push({
+          i, t, x, y, own, n: Math.round(this.shown[i]), R: this.R,
+          // a replay shows the capitals as they were in that round; live play uses the current ones
+          isCap: this.view.caps ? own >= 0 && this.view.caps[own] === i : t.capitalOf >= 0 && own === t.capitalOf,
+          rich: t.rich, fort: (this.view.fort || [])[i] || 0,
+          pk: pulse ? 1 + 0.25 * Math.sin(Math.min(1, (now - pulse.t0) / 700) * Math.PI) : 1,
+          bottom: 0,
+        });
       }
+      sites.sort((a, b) => a.y - b.y);
+      for (const site of sites) { this.st(ctx); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round'; th.drawSite(ctx, this, site); }
+      if (this.opts.labels !== false) for (const site of sites) { this.st(ctx); th.drawLabel(ctx, this, site); }
       // effects
-      this._wt(ctx, sx, sy);
-      this.fx = this.fx.filter(f => this._fx(ctx, f, now, px));
-      // thinking dots above capitals
-      ctx.setTransform(this.dpr, 0, 0, this.dpr, sx, sy);
+      this.fx = this.fx.filter(f => {
+        const k = (now - f.t0) / f.dur;
+        if (k >= 1) return false;
+        if (k < 0) return true;
+        const fn = th.fx[f.k];
+        if (fn) { this.wt(ctx); ctx.lineJoin = 'round'; ctx.lineCap = 'round'; fn.call(th, ctx, this, f, k); }
+        return true;
+      });
+      // thinking marks above capitals
       for (const pid of this.thinking) {
         const p = P[pid]; if (!p || !p.alive) continue;
         const [x, y] = this.centerOf(p.capital);
-        const yy = y - R - 26;
-        ctx.fillStyle = 'rgba(12,16,30,0.85)';
-        roundRect(ctx, x - 20, yy - 10, 40, 20, 10); ctx.fill();
-        ctx.strokeStyle = p.color; ctx.lineWidth = 1.5; ctx.stroke();
-        for (let k = 0; k < 3; k++) {
-          const a = 0.35 + 0.65 * Math.max(0, Math.sin(rnow / 160 - k * 0.9));
-          ctx.fillStyle = `rgba(255,255,255,${a})`; ctx.beginPath(); ctx.arc(x - 9 + k * 9, yy, 2.6, 0, TAU); ctx.fill();
-        }
+        this.st(ctx); th.drawThinking(ctx, this, x, y, p, this.R);
       }
       // bubbles follow their anchor and stack instead of overlapping
-      const placed = [];
+      const R = this.R, placed = [];
       for (const [pid, b] of this.bubbles) {
         const age = now - b.t0;
         if (age > b.ttl) { b.el.classList.remove('in'); b.el.classList.add('out'); setTimeout(() => b.el.remove(), 300); this.bubbles.delete(pid); continue; }
@@ -498,251 +509,8 @@
         b.el.style.setProperty('--tail', (x - left) + 'px');
       }
     }
-
-    _chain(ctx, x, y, px) {
-      ctx.save(); ctx.translate(x, y); ctx.rotate(-0.5);
-      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.2 * px;
-      ctx.fillStyle = 'rgba(15,20,35,0.9)';
-      ctx.beginPath(); ctx.arc(0, 0, 9 * px, 0, TAU); ctx.fill();
-      ctx.lineWidth = 1.6 * px; ctx.strokeStyle = '#ffe9a8';
-      ctx.beginPath(); ctx.ellipse(-2.6 * px, 0, 3.6 * px, 2.2 * px, 0, 0, TAU); ctx.stroke();
-      ctx.beginPath(); ctx.ellipse(2.6 * px, 0, 3.6 * px, 2.2 * px, 0, 0, TAU); ctx.stroke();
-      ctx.restore();
-    }
-
-    _arrow(ctx, a, now, px, planned) {
-      const k = planned ? 1 : ease((now - a.t0) / a.dur);
-      if (k <= 0) return;
-      const c = this.curve(a.from, a.to, a.bend);
-      const steps = 24, end = Math.max(1, Math.floor(steps * k * 0.86));
-      const pts = [];
-      for (let i = 0; i <= end; i++) pts.push(this.curvePt(c, (i / steps) * 0.86 + 0.07));
-      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-      const trace = (w, col, dash) => {
-        ctx.strokeStyle = col; ctx.lineWidth = w * px; ctx.setLineDash(dash || []);
-        ctx.beginPath(); pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke();
-      };
-      trace(10, 'rgba(10,12,24,0.55)');
-      if (planned) { ctx.lineDashOffset = -performance.now() / 30 * px; trace(4, '#fff', [8 * px, 6 * px]); }
-      else trace(6, a.attack ? a.color : rgba(a.color, 0.8), a.attack ? null : [8 * px, 6 * px]);
-      ctx.setLineDash([]);
-      const [hx, hy] = pts[pts.length - 1], [bx, by] = pts[Math.max(0, pts.length - 3)];
-      const ang = Math.atan2(hy - by, hx - bx);
-      ctx.save(); ctx.translate(hx, hy); ctx.rotate(ang);
-      ctx.fillStyle = 'rgba(10,12,24,0.6)';
-      ctx.beginPath(); ctx.moveTo(13 * px, 0); ctx.lineTo(-10 * px, -12 * px); ctx.lineTo(-10 * px, 12 * px); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = planned ? '#fff' : a.color;
-      ctx.beginPath(); ctx.moveTo(10 * px, 0); ctx.lineTo(-8 * px, -9 * px); ctx.lineTo(-8 * px, 9 * px); ctx.closePath(); ctx.fill();
-      ctx.restore();
-      if (k > 0.6 && a.troops) {
-        const [mx, my] = this.curvePt(c, 0.5);
-        const label = String(a.troops);
-        ctx.font = `800 ${12.5 * px}px Inter, system-ui, sans-serif`;
-        const tw = ctx.measureText(label).width + 12 * px;
-        ctx.save(); ctx.translate(mx, my); ctx.rotate(-(this.rot || 0));
-        ctx.fillStyle = planned ? '#fff' : a.color;
-        roundRect(ctx, -tw / 2, -9.5 * px, tw, 19 * px, 9.5 * px); ctx.fill();
-        ctx.strokeStyle = 'rgba(10,12,24,0.6)'; ctx.lineWidth = 1.5 * px; ctx.stroke();
-        ctx.fillStyle = planned ? '#111' : '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(label, 0, 0.5 * px);
-        ctx.restore();
-      }
-    }
-
-    _badge(ctx, i, R, rnow) {
-      const t = this.s.map.terr[i];
-      const own = this.view.own[i];
-      const [x, y] = this.centerOf(i);
-      // a replay shows the capitals as they were in that round; live play uses the current ones
-      const isCap = this.view.caps ? own >= 0 && this.view.caps[own] === i : t.capitalOf >= 0 && own === t.capitalOf;
-      const n = Math.round(this.shown[i]);
-      const pulse = this.pulses.get(i);
-      const pk = pulse ? 1 + 0.25 * Math.sin(Math.min(1, (this.now() - pulse.t0) / 700) * Math.PI) : 1;
-      ctx.save(); ctx.translate(x, y); ctx.scale(pk, pk);
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
-      let r, top, bottom;
-      // watching: only what tells the story. Rulers' armies, capitals and gold mines; no militia, no empty land, no forts.
-      // A human player gets the full detail (neutral troops and forts decide where to attack).
-      if (!this.detail && (own < 0 || n <= 0)) {
-        if (isCap) this._crown(ctx, 0, 0, Math.max(7, R * 0.62));
-        if (t.rich) this._coin(ctx, isCap ? R * 0.7 : 0, isCap ? -R * 0.3 : 0, Math.max(5.5, R * 0.42), false);
-        ctx.restore();
-        this._label(ctx, i, x, y + R * 0.5);
-        return;
-      }
-      if (own < 0) {
-        // neutral militia: a small muted chip, so the rulers' armies stand out
-        r = R * 0.6;
-        if (n > 0) {
-          ctx.fillStyle = 'rgba(86,70,44,0.72)'; ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU); ctx.fill();
-          ctx.lineWidth = 1.2; ctx.strokeStyle = 'rgba(255,244,214,0.5)'; ctx.stroke();
-          ctx.fillStyle = '#F4E8CC'; ctx.font = `700 ${Math.round(r * 1.12)}px Inter, system-ui, sans-serif`;
-          ctx.fillText(String(n), 0, 0.5);
-        } else { ctx.fillStyle = 'rgba(86,70,44,0.45)'; ctx.beginPath(); ctx.arc(0, 0, 2.5, 0, TAU); ctx.fill(); }
-        top = -r; bottom = r;
-      } else {
-        // a ruler's army: a shield in its colours, bigger for a bigger army; an empty one is a hollow outline
-        const p = this.s.players[own];
-        r = R * (n <= 0 ? 0.72 : Math.min(1.45, 0.86 + Math.sqrt(n) * 0.1)) * (isCap ? 1.08 : 1);
-        this._shieldPath(ctx, r, 0, 2.2); ctx.fillStyle = 'rgba(5,8,18,0.42)'; ctx.fill();
-        this._shieldPath(ctx, r);
-        if (n > 0) {
-          ctx.fillStyle = p.dark; ctx.fill();
-          ctx.save(); ctx.clip(); ctx.fillStyle = p.color; ctx.fillRect(-r * 1.1, -r * 1.1, r * 2.2, r * 0.5); ctx.restore();
-          this._shieldPath(ctx, r);
-        } else { ctx.fillStyle = 'rgba(10,14,28,0.55)'; ctx.fill(); }
-        ctx.lineWidth = isCap ? 3 : 2.2; ctx.strokeStyle = isCap ? '#FFD66B' : n > 0 ? '#ffffff' : p.color; ctx.stroke();
-        ctx.font = `800 ${Math.round(r * (n >= 100 ? 0.8 : n >= 10 ? 0.98 : 1.12))}px Inter, system-ui, sans-serif`;
-        ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.35)'; ctx.strokeText(String(n), 0, r * 0.12);
-        ctx.fillStyle = n > 0 ? '#fff' : 'rgba(255,255,255,0.6)'; ctx.fillText(String(n), 0, r * 0.12);
-        top = -r * 1.02; bottom = r * 1.22;
-      }
-      if (isCap) this._crown(ctx, 0, top - 6, Math.max(6, r * 0.72));
-      if (t.rich) this._coin(ctx, r * 0.95 + 3, top + 2, Math.max(5.5, R * 0.44), this.detail && R >= 14);
-      const fort = this.detail ? (this.view.fort || [])[i] || 0 : 0;
-      if (fort) this._fort(ctx, -r * 0.95 - 2, bottom - r * 0.45, Math.max(5, r * 0.48), fort);
-      ctx.restore();
-      this._label(ctx, i, x, y + bottom);
-    }
-    // names only where they help: the territories in the story right now (and everywhere, zoomed in, for a player)
-    _label(ctx, i, x, yb) {
-      const t = this.s.map.terr[i];
-      const marked = this.marks.has(i);
-      if (this.opts.labels !== false && (marked || (this.detail && this.scale > 0.92))) {
-        const fs = marked ? 12 : Math.round(Math.max(9, Math.min(11.5, this.scale * 10)));
-        ctx.font = `${marked ? 800 : 600} ${fs}px Inter, system-ui, sans-serif`;
-        ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-        const ly = yb + 5;
-        if (marked) {
-          const w = ctx.measureText(t.name).width + 12;
-          // keep the name on screen even when the territory sits at the edge of the view
-          const lx = Math.max(w / 2 + 4, Math.min(this.W - w / 2 - 4, x));
-          const lyy = Math.min(ly, this.H - fs - 8);
-          ctx.fillStyle = 'rgba(8,12,24,0.86)'; roundRect(ctx, lx - w / 2, lyy - 2, w, fs + 6, 6); ctx.fill();
-          ctx.fillStyle = this.marks.get(i); ctx.fillText(t.name, lx, lyy + 1);
-        } else {
-          ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineJoin = 'round';
-          ctx.strokeText(t.name, x, ly);
-          ctx.fillStyle = 'rgba(25,22,32,0.82)'; ctx.fillText(t.name, x, ly);
-        }
-      }
-    }
-    _shieldPath(ctx, r, dx, dy) {
-      dx = dx || 0; dy = dy || 0;
-      const w = r * 0.98, top = -r * 1.02 + dy, mid = r * 0.28 + dy, bot = r * 1.22 + dy, c = r * 0.24;
-      ctx.beginPath();
-      ctx.moveTo(dx - w, top + c);
-      ctx.quadraticCurveTo(dx - w, top, dx - w + c, top);
-      ctx.lineTo(dx + w - c, top);
-      ctx.quadraticCurveTo(dx + w, top, dx + w, top + c);
-      ctx.lineTo(dx + w, mid);
-      ctx.quadraticCurveTo(dx + w * 0.92, bot - r * 0.38, dx, bot);
-      ctx.quadraticCurveTo(dx - w * 0.92, bot - r * 0.38, dx - w, mid);
-      ctx.closePath();
-    }
-    // a gold coin: this land pays 3 gold a round
-    _coin(ctx, x, y, s, label) {
-      ctx.save(); ctx.translate(x, y);
-      ctx.fillStyle = 'rgba(5,8,18,0.45)'; ctx.beginPath(); ctx.arc(0.6, 1.4, s + 0.8, 0, TAU); ctx.fill();
-      const g = ctx.createRadialGradient(-s * 0.35, -s * 0.4, s * 0.1, 0, 0, s);
-      g.addColorStop(0, '#FFF3B8'); g.addColorStop(0.55, '#FFD24D'); g.addColorStop(1, '#D9971A');
-      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, s, 0, TAU); ctx.fill();
-      ctx.lineWidth = 1.2; ctx.strokeStyle = '#7A5200'; ctx.stroke();
-      ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(122,82,0,0.55)'; ctx.beginPath(); ctx.arc(0, 0, s * 0.58, 0, TAU); ctx.stroke();
-      if (label) {
-        ctx.font = `800 ${Math.round(s * 1.3)}px Inter, system-ui, sans-serif`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-        ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(10,12,24,0.85)'; ctx.strokeText('+3', s + 2, 0.5);
-        ctx.fillStyle = '#FFD66B'; ctx.fillText('+3', s + 2, 0.5);
-      }
-      ctx.restore();
-    }
-    _crown(ctx, x, y, s) {
-      ctx.save(); ctx.translate(x, y);
-      ctx.beginPath();
-      ctx.moveTo(-s, s * 0.45); ctx.lineTo(-s, -s * 0.35); ctx.lineTo(-s * 0.5, s * 0.05); ctx.lineTo(0, -s * 0.6);
-      ctx.lineTo(s * 0.5, s * 0.05); ctx.lineTo(s, -s * 0.35); ctx.lineTo(s, s * 0.45); ctx.closePath();
-      ctx.fillStyle = '#FFD66B'; ctx.fill(); ctx.lineWidth = 1.6; ctx.strokeStyle = '#6B4A00'; ctx.stroke();
-      ctx.restore();
-    }
-    // a little tower with its level: defenders here fight at strength 2 + level
-    _fort(ctx, x, y, s, lvl) {
-      ctx.save(); ctx.translate(x, y);
-      ctx.beginPath();
-      ctx.moveTo(-s, s * 0.8); ctx.lineTo(-s, -s * 0.5); ctx.lineTo(-s * 0.55, -s * 0.5); ctx.lineTo(-s * 0.55, -s * 0.85); ctx.lineTo(-s * 0.18, -s * 0.85);
-      ctx.lineTo(-s * 0.18, -s * 0.5); ctx.lineTo(s * 0.18, -s * 0.5); ctx.lineTo(s * 0.18, -s * 0.85); ctx.lineTo(s * 0.55, -s * 0.85); ctx.lineTo(s * 0.55, -s * 0.5);
-      ctx.lineTo(s, -s * 0.5); ctx.lineTo(s, s * 0.8); ctx.closePath();
-      ctx.fillStyle = '#DCE6F5'; ctx.fill(); ctx.lineWidth = 1.3; ctx.strokeStyle = '#243049'; ctx.stroke();
-      ctx.fillStyle = '#243049'; ctx.font = `900 ${Math.round(s * 1.15)}px Inter, system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(String(lvl), 0, s * 0.2);
-      ctx.restore();
-    }
-    _fx(ctx, f, now, px) {
-      const k = (now - f.t0) / f.dur;
-      if (k >= 1) return false;
-      if (k < 0) return true;
-      if (f.k === 'march') {
-        const c = this.curve(f.from, f.to, f.bend);
-        const n = Math.min(5, 1 + Math.floor(f.troops / 3));
-        for (let i = 0; i < n; i++) {
-          const tt = easeIO(Math.max(0, Math.min(1, k * 1.25 - i * 0.06)));
-          const [x, y] = this.curvePt(c, 0.07 + tt * 0.86);
-          ctx.fillStyle = 'rgba(10,12,24,0.5)'; ctx.beginPath(); ctx.arc(x, y + 1.5 * px, 5.5 * px, 0, TAU); ctx.fill();
-          ctx.fillStyle = f.color; ctx.beginPath(); ctx.arc(x, y, 4.5 * px, 0, TAU); ctx.fill();
-          ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5 * px; ctx.stroke();
-        }
-      } else if (f.k === 'burst') {
-        const e = ease(k);
-        ctx.strokeStyle = `rgba(255,240,200,${0.8 * (1 - k)})`; ctx.lineWidth = (f.big ? 5 : 3) * px * (1 - k) + px;
-        ctx.beginPath(); ctx.arc(f.x, f.y, (f.big ? 60 : 34) * e * px * this.scale, 0, TAU); ctx.stroke();
-        for (const [vx, vy, r] of f.parts) {
-          const x = f.x + vx * e * px * this.scale * 0.9, y = f.y + vy * e * px * this.scale * 0.9 + k * k * 20 * px;
-          ctx.fillStyle = r < 0.4 ? `rgba(255,236,170,${1 - k})` : rgba(f.color, 1 - k);
-          ctx.beginPath(); ctx.arc(x, y, (2 + r * 2.5) * px * (1 - k * 0.6), 0, TAU); ctx.fill();
-        }
-        if (k < 0.25) { ctx.fillStyle = `rgba(255,255,230,${0.7 * (1 - k * 4)})`; ctx.beginPath(); ctx.arc(f.x, f.y, (f.big ? 26 : 16) * px, 0, TAU); ctx.fill(); }
-      } else if (f.k === 'float') {
-        const [fx, fy0] = this.toScreen(f.x, f.y);
-        const fy = fy0 - 24 - ease(k) * 26;
-        ctx.save();
-        ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-        ctx.globalAlpha = k < 0.75 ? 1 : 1 - (k - 0.75) * 4;
-        ctx.font = `800 ${this.W < 500 ? 11.5 : 14}px Inter, system-ui, sans-serif`;
-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.lineWidth = 3.5; ctx.strokeStyle = 'rgba(10,12,24,0.85)'; ctx.lineJoin = 'round';
-        ctx.strokeText(f.text, fx, fy); ctx.fillStyle = f.color; ctx.fillText(f.text, fx, fy);
-        ctx.restore();
-      } else if (f.k === 'ring') {
-        ctx.strokeStyle = rgba(f.color, 1 - k); ctx.lineWidth = 3 * px;
-        ctx.beginPath(); ctx.arc(f.x, f.y, (14 + ease(k) * 34) * px, 0, TAU); ctx.stroke();
-      } else if (f.k === 'env') {
-        const c = this.curve(f.from, f.to, 0.25);
-        const tt = easeIO(k);
-        for (let i = 1; i <= 6; i++) {
-          const q = Math.max(0, tt - i * 0.035);
-          const [x, y] = this.curvePt(c, q);
-          ctx.fillStyle = rgba(f.color, 0.5 * (1 - i / 7)); ctx.beginPath(); ctx.arc(x, y, (3.2 - i * 0.35) * px, 0, TAU); ctx.fill();
-        }
-        const [x, y] = this.curvePt(c, tt);
-        const s = 1 + 0.25 * Math.sin(k * Math.PI);
-        ctx.save(); ctx.translate(x, y); ctx.scale(s, s);
-        ctx.fillStyle = 'rgba(10,12,24,0.45)'; roundRect(ctx, -9 * px, -5 * px, 18 * px, 13 * px, 2 * px); ctx.fill();
-        ctx.fillStyle = f.priv ? '#FFF6DD' : '#fff'; roundRect(ctx, -9 * px, -7 * px, 18 * px, 13 * px, 2 * px); ctx.fill();
-        ctx.strokeStyle = f.color; ctx.lineWidth = 1.5 * px; ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(-9 * px, -6 * px); ctx.lineTo(0, 1 * px); ctx.lineTo(9 * px, -6 * px); ctx.stroke();
-        if (f.priv) { ctx.fillStyle = '#C2332E'; ctx.beginPath(); ctx.arc(0, 1 * px, 2.6 * px, 0, TAU); ctx.fill(); }
-        ctx.restore();
-      }
-      return true;
-    }
   }
-
-  function roundRect(ctx, x, y, w, h, r) {
-    ctx.beginPath();
-    ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
-    ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
-  }
-  function mulberry(seed) { let s = seed >>> 0; return () => { s = (s + 0x6D2B79F5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
   window.MapView = MapView;
-  window.MapColors = { NEUTRAL, NEUTRAL_BADGE, rgba, mix };
+  window.MapColors = { NEUTRAL: '#E6D9BC', NEUTRAL_BADGE: '#8C8068', rgba, mix };
 })();

@@ -12,14 +12,16 @@ Every round has three beats:
 2. **Orders.** Everyone secretly gives up to 3 orders, each sending troops from its land to a neighboring territory. All armies move at the same moment.
 3. **Battle.** In each territory the biggest army wins and loses as many troops as the runner-up had. Ties go to the defender. Armies crossing the same border clash there first.
 
-Land grows troops every round: +1 per territory, +2 for rich land (star), +3 for a capital (crown, which also defends with +3). **Take a rival's capital and you absorb its whole empire.** First to hold half the island wins; otherwise the most land after the last round wins. Attacking an ally is allowed, but it's announced to everyone as a **betrayal**. A private message followed by an attack on the same ruler is stamped "then attacked them".
+Land grows troops every round: +1 per territory, +2 for rich land (star), +3 for a capital (crown, which also defends with +3). **Take a rival's capital and you absorb its whole empire.**
+
+**Only conquest wins.** The score is **glory**, and only force earns it: +1 for each territory you take from another ruler (once per territory, so allies can't farm it by swapping land) and +5 for storming a rival's capital. Claiming neutral land earns nothing; it only grows your army. The first ruler to reach the glory goal (number of rulers + 4: 6 in a duel, 9 with five rulers) with more glory than anyone else wins, and so does the last ruler standing. After the last round the most glory wins, with land as the tie-break. If nobody has taken anything by force, **nobody wins**. Alliances never share a victory, so sooner or later someone has to attack. Attacking an ally is allowed, but it's announced to everyone as a **betrayal**. A private message followed by an attack on the same ruler is stamped "then attacked them".
 
 ## After the game: the analysis
 
 When a game ends you get a debrief of how the rulers interacted and fought:
 
 - **Replay the key moves.** The map rewinds to each turning point, the armies march again, the commentary and that round's quotes play over it, and the war room scrolls to what everyone said that round. Pause, skip, or jump to any move.
-- **Momentum.** Territories held by each ruler, round by round, with betrayals, eliminations and the key moves marked.
+- **Glory race.** Glory won by each ruler, round by round, against the goal, with betrayals, eliminations and the key moves marked.
 - **Who fought whom.** Alliances, attacks (sized by troops sent), betrayals and private-message traffic between every pair, plus the fiercest rivalry, longest alliance and most private talk.
 - **An AI analyst's write-up**, if you have any API key saved: a headline, the turning point, each ruler's strategy, best move, biggest mistake, whether its words matched its deeds and a grade, plus the most revealing quotes. It reads the whole record, including private messages, secret plans and reasoning. It uses one call to a strong model from the first provider you have a key for (Claude Sonnet 5.5 with an Anthropic key). Without a key, the replay and charts still work from the match record.
 
@@ -37,7 +39,7 @@ Keys stay in your browser (localStorage). They are sent with each call, either d
 
 ```bash
 node server.mjs              # http://localhost:8787  (static site + /api/chat proxy)
-node test/engine.test.mjs    # 35 engine tests
+node test/engine.test.mjs    # 42 engine tests
 ```
 
 **Deploy:** Cloudflare Pages is connected to this repo and redeploys on every merge to `main` (other branches and PRs get preview URLs). There's no build step; `functions/api/chat.js` becomes the `/api/chat` proxy.

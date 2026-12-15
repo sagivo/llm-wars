@@ -3,7 +3,8 @@
  * The game in one breath: rulers share an island. Every round they first TALK (one public message,
  * up to two private messages, alliance offers) and then MOVE (up to three troop moves). All moves resolve
  * at once: the biggest army in a territory wins and loses as many troops as the runner-up had.
- * Take a rival's capital and you absorb their whole empire. Hold 60% of the island to win.
+ * Take a rival's capital and you absorb their whole empire. Only force scores: GLORY comes from taking land
+ * from other rulers (+1) and storming their capitals (+5). Neutral land earns nothing, and if nobody fights, nobody wins.
  */
 (function (root, factory) {
   const E = factory();
@@ -18,7 +19,9 @@
   const CAPITAL_DEFENSE = 3;
   const CAPITAL_GROWTH = 3;
   const RICH_GROWTH = 2;
-  const WIN_SHARE = 0.5;
+  const CAPTURE_GLORY = 1;
+  const CAPITAL_GLORY = 5;
+  const gloryGoalFor = players => players + 4; // 2 rulers: 6, 4 rulers: 8, 6 rulers: 10
   const MSG_LEN = 220;
 
   const COLORS = [
@@ -298,8 +301,8 @@
       for (const a of map.terr[t].adj) { const j = pool.indexOf(a); if (j >= 0) pool.splice(j, 1); }
     }
     const s = {
-      v: 2, seed, round: 1, maxRounds: opts.maxRounds || 12,
-      winCount: Math.ceil(N * WIN_SHARE),
+      v: 3, seed, round: 1, maxRounds: opts.maxRounds || 12,
+      gloryGoal: opts.gloryGoal || gloryGoalFor(P),
       map,
       own: Array(N).fill(-1),
       troops: map.terr.map(t => (t.rich ? 3 : 2)),
@@ -307,7 +310,8 @@
         id: i, name: p.name, kind: p.kind || 'bot', model: p.model || null, persona: p.persona || null,
         color: COLORS[i].hex, dark: COLORS[i].dark, colorName: COLORS[i].name,
         capital: caps[i], alive: true, out: null, plan: '',
-        stats: { captures: 0, lost: 0, betrayals: 0, betrayed: 0, publics: 0, whispers: 0, peakLand: 1, fumbles: 0, kills: 0 },
+        glory: 0, took: [], // took: territories this ruler has already won glory for
+        stats: { captures: 0, conquests: 0, lost: 0, betrayals: 0, betrayed: 0, publics: 0, whispers: 0, peakLand: 1, fumbles: 0, kills: 0 },
         mem: { grudge: {}, target: -1, betray: -1 },
       })),
       allied: players.map(() => players.map(() => false)),
@@ -336,10 +340,11 @@
     if (p < 0) return 0;
     return T(s, t).capitalOf === p ? CAPITAL_GROWTH : T(s, t).rich ? RICH_GROWTH : 1;
   }
+  function gloryOf(s) { return s.players.map(p => p.glory); }
   function rankings(s) {
-    const lc = landCounts(s), tt = troopTotals(s);
+    const lc = landCounts(s), tt = troopTotals(s), gl = gloryOf(s);
     return s.players.map(p => p.id).sort((a, b) =>
-      (s.players[b].alive - s.players[a].alive) || (lc[b] - lc[a]) || (tt[b] - tt[a]) || ((s.players[b].out ? s.players[b].out.round : 99) - (s.players[a].out ? s.players[a].out.round : 99)) || a - b);
+      (s.players[b].alive - s.players[a].alive) || (gl[b] - gl[a]) || (lc[b] - lc[a]) || (tt[b] - tt[a]) || ((s.players[b].out ? s.players[b].out.round : 99) - (s.players[a].out ? s.players[a].out.round : 99)) || a - b);
   }
   function neighborsOf(s, p) {
     const set = new Set();
@@ -498,12 +503,22 @@
       if (top.str === second.str) { winner = def; left = 0; }
       else { winner = top.pid; left = Math.min(top.troops, top.str - second.str); }
       const captured = winner !== def;
+      const capital = T(s, t).capitalOf >= 0 && T(s, t).capitalOf === def;
       s.own[t] = winner; s.troops[t] = left;
+      let glory = 0;
       if (captured) {
-        s.players[winner].stats.captures++;
-        if (def >= 0) s.players[def].stats.lost++;
+        const w = s.players[winner];
+        w.stats.captures++;
+        if (def >= 0) {
+          s.players[def].stats.lost++;
+          w.stats.conquests++;
+          // glory only comes from beating another ruler: +5 for a capital, +1 the first time you take any other territory
+          glory = capital ? CAPITAL_GLORY : w.took.includes(t) ? 0 : CAPTURE_GLORY;
+          if (!w.took.includes(t)) w.took.push(t);
+          w.glory += glory;
+        }
       }
-      ev.push({ type: 'battle', tid: t, defender: def, forces: forces.map(f => ({ pid: f.pid, troops: f.troops, def: f.def })), bonus, winner, left, captured, capital: T(s, t).capitalOf >= 0 && T(s, t).capitalOf === def });
+      ev.push({ type: 'battle', tid: t, defender: def, forces: forces.map(f => ({ pid: f.pid, troops: f.troops, def: f.def })), bonus, winner, left, captured, capital, glory });
     }
 
     // capitals that fell: the conqueror absorbs the empire
@@ -522,8 +537,9 @@
 
     const lc = landCounts(s);
     for (const p of s.players) p.stats.peakLand = Math.max(p.stats.peakLand, lc[p.id]);
-    s.history.push({ round: s.round, land: lc, troops: troopTotals(s) });
+    s.history.push({ round: s.round, land: lc, troops: troopTotals(s), glory: gloryOf(s) });
     chron.land = lc;
+    chron.glory = gloryOf(s);
     chron.after = snapshot(s);
     s.lastEvents = ev.concat(s.talkEvents || []);
     s.round++;
@@ -533,15 +549,19 @@
     return ev;
   }
 
+  // Only force wins: be the last ruler standing, reach the glory goal ahead of everyone, or hold the most glory
+  // when time runs out. If nobody ever beat anybody, nobody wins.
   function checkVictory(s) {
     const alive = s.players.filter(p => p.alive);
-    const lc = landCounts(s);
     if (alive.length === 1) return { pid: alive[0].id, reason: 'last' };
     if (alive.length === 0) return { pid: -1, reason: 'none' };
-    // dominion: hold the win line AND strictly more land than anyone else (a tie at the line plays on)
-    const top = alive.slice().sort((a, b) => lc[b.id] - lc[a.id]);
-    if (lc[top[0].id] >= s.winCount && lc[top[0].id] > lc[top[1].id]) return { pid: top[0].id, reason: 'dominion' };
-    if (s.round > s.maxRounds) return { pid: rankings(s)[0], reason: 'time' };
+    // glory goal: reach it AND have strictly more glory than anyone else (a tie at the goal plays on)
+    const top = alive.slice().sort((a, b) => b.glory - a.glory);
+    if (top[0].glory >= s.gloryGoal && top[0].glory > top[1].glory) return { pid: top[0].id, reason: 'glory' };
+    if (s.round > s.maxRounds) {
+      if (top[0].glory === 0) return { pid: -1, reason: 'stalemate' };
+      return { pid: rankings(s)[0], reason: 'time' };
+    }
     return null;
   }
 
@@ -560,15 +580,23 @@
         : `${P(e.a.pid)} (${e.a.troops}) and ${P(e.b.pid)} (${e.b.troops}) clashed on the ${T(s, e.a.from).name}/${T(s, e.b.from).name} border; ${P(e.winner)} pushed through with ${e.left}.`;
       case 'battle': {
         const vs = e.forces.map(f => `${P(f.pid)} ${f.troops}${f.def && e.bonus ? '+' + e.bonus : ''}`).join(' vs ');
-        if (e.captured) return `${P(e.winner)} captured ${tname(s, e.tid)}${e.defender >= 0 ? ' from ' + P(e.defender) : ''} (${vs}); ${e.left} left.`;
+        if (e.captured) return `${P(e.winner)} ${e.capital ? 'stormed the capital' : 'captured'} ${tname(s, e.tid)}${e.defender >= 0 ? ' from ' + P(e.defender) : ''} (${vs}); ${e.left} left${e.glory ? `. +${e.glory} glory` : ''}.`;
         return `${tname(s, e.tid)} held for ${P(e.defender)} (${vs}); ${e.left} left.`;
       }
       case 'reinforce': return `${P(e.pid)} reinforced ${tname(s, e.tid)} (+${e.troops}).`;
       case 'eliminated': return e.heir >= 0 ? `${P(e.pid)} lost its capital and is OUT. ${P(e.heir)} absorbs ${e.tids.length} territories.` : `${P(e.pid)} lost its capital and is OUT. Its lands fall to rebels.`;
       case 'twoFaced': return `${P(e.pid)} privately messaged ${P(e.victim)} this round, then attacked them.`;
-      case 'victory': return `${P(e.pid)} wins (${e.reason}).`;
+      case 'victory': return e.pid < 0 ? (e.reason === 'stalemate' ? `Stalemate: nobody took anything by force, so nobody wins.` : 'Nobody wins.') : `${P(e.pid)} wins (${victoryText(s, e)}).`;
       default: return '';
     }
+  }
+
+  function victoryText(s, w) {
+    const p = s.players[w.pid];
+    if (w.reason === 'last') return 'last ruler standing';
+    if (w.reason === 'glory') return `reached ${p.glory} glory, the goal was ${s.gloryGoal}`;
+    if (w.reason === 'time') return `most glory after round ${s.maxRounds}: ${p.glory}`;
+    return w.reason;
   }
 
   // ───────────────────────────── prompts ─────────────────────────────
@@ -583,7 +611,8 @@
       `- Capitals defend with +${CAPITAL_DEFENSE} and grow +${CAPITAL_GROWTH} troops per round. Rich territories (★) grow +${RICH_GROWTH}. Every other territory you own grows +1. Neutral land never grows.`,
       `- Capture an enemy CAPITAL and you absorb their whole empire. Lose your own capital and you are eliminated.`,
       `- Alliances form when two rulers offer an alliance to each other (same round, or answering last round's offer). Attacking an ally is allowed but breaks the alliance and is announced to everyone as a BETRAYAL.`,
-      `- You win by holding at least ${s.winCount} of ${N} territories and more than any rival, by being the last ruler standing, or by holding the most territories after round ${s.maxRounds}.`,
+      `- GLORY is the only score, and only force earns it. Capture a territory from another ruler: +${CAPTURE_GLORY} glory (once per territory). Storm a rival's capital: +${CAPITAL_GLORY} glory. Claiming neutral land earns NO glory; it only grows your army. Land and troops do not win games by themselves.`,
+      `- You WIN by reaching ${s.gloryGoal} glory with more than any rival, or by being the last ruler standing. After round ${s.maxRounds}, the ruler with the most glory wins (ties: most land). If nobody has any glory by then, NOBODY wins. Alliances never share a victory: there is exactly one winner, so sooner or later you must attack someone.`,
     ].join('\n');
   }
   function systemPrompt(s, pid) {
@@ -604,7 +633,7 @@
     for (const p of s.players) {
       if (!p.alive) { lines.push(`P${p.id + 1} ${p.name} (${p.colorName}) — ELIMINATED in round ${p.out.round}${p.out.by >= 0 ? ' by P' + (p.out.by + 1) : ''}.`); continue; }
       const allies = s.players.filter(q => s.allied[p.id][q.id]).map(q => 'P' + (q.id + 1));
-      lines.push(`P${p.id + 1} ${p.name} (${p.colorName})${p.id === pid ? ' [YOU]' : ''} — ${lc[p.id]} territories, ${tt[p.id]} troops, capital T${p.capital + 1}. Allies: ${allies.join(', ') || 'none'}. Betrayals committed: ${p.stats.betrayals}.`);
+      lines.push(`P${p.id + 1} ${p.name} (${p.colorName})${p.id === pid ? ' [YOU]' : ''} — glory ${p.glory}/${s.gloryGoal}, ${lc[p.id]} territories, ${tt[p.id]} troops, capital T${p.capital + 1}. Allies: ${allies.join(', ') || 'none'}. Betrayals committed: ${p.stats.betrayals}.`);
     }
     lines.push('', 'MAP (territory: owner, troops | adjacent territories)');
     for (const t of s.map.terr) {
@@ -628,11 +657,22 @@
     if (dms.length) { lines.push('', 'PRIVATE MESSAGES TO YOU LAST ROUND'); for (const m of dms) lines.push(`from P${m.from + 1} ${pname(s, m.from)}: "${m.text}"`); }
     return lines.join('\n');
   }
+  // Where the glory race stands, from this ruler's seat, with a nudge when time is running out.
+  function gloryLine(s, pid) {
+    const me = s.players[pid];
+    const rivals = s.players.filter(q => q.alive && q.id !== pid);
+    const best = rivals.reduce((m, q) => Math.max(m, q.glory), 0);
+    const left = s.maxRounds - s.round + 1;
+    let line = `GLORY: you have ${me.glory}, the goal is ${s.gloryGoal}, the best rival has ${best}. ${left === 1 ? 'This is the LAST round.' : `${left} rounds left including this one.`}`;
+    if (left <= 4 && me.glory <= best) line += best === 0 ? ' Nobody has any glory yet: if that holds, NOBODY wins. Only attacking another ruler changes it.' : ' You are not ahead: you lose unless you take land from a rival.';
+    return line;
+  }
   function buildTalkPrompt(s, pid) {
     const p = s.players[pid];
     const offers = s.players.filter(q => q.alive && (s.proposals[q.id] || []).includes(pid)).map(q => `P${q.id + 1} ${q.name}`);
     const user = [
       `ROUND ${s.round} of ${s.maxRounds} — DIPLOMACY PHASE. You are P${pid + 1} ${p.name} (${p.colorName}). Your capital is T${p.capital + 1} ${T(s, p.capital).name}.`,
+      gloryLine(s, pid),
       '',
       stateText(s, pid),
       '',
@@ -659,6 +699,7 @@
     const mine = territoriesOf(s, pid).filter(t => s.troops[t] > 0).map(t => `T${t + 1}(${s.troops[t]}) → can reach ${T(s, t).adj.map(a => 'T' + (a + 1)).join(', ')}`);
     const user = [
       `ROUND ${r} of ${s.maxRounds} — ORDERS PHASE. You are P${pid + 1} ${p.name} (${p.colorName}). Your capital is T${p.capital + 1} ${T(s, p.capital).name}.`,
+      gloryLine(s, pid),
       '',
       stateText(s, pid),
       '',
@@ -797,7 +838,7 @@
     lost: ['{x} took {t}. That was a mistake.', 'You will regret {t}, {x}.', 'Enjoy {t} while it lasts, {x}.', '{x} grabbed {t}. Everyone saw it. Everyone.'],
     weak: ['I\'m no threat to anyone. Hit someone who matters.', 'Spare me and I\'ll remember the kindness.', 'I\'m small, not stupid. Whoever hits me opens their back to the rest.'],
     calm: {
-      diplomat: ['Peace holds. Let\'s keep it that way.', 'Every round without war is a round we all win.'],
+      diplomat: ['Peace holds. Let\'s keep it that way.', 'Glory can wait. Friends first, then we see.'],
       warlord: ['My troops are getting restless.', 'All this talking. I prefer the other phase.'],
       schemer: ['Everything is going exactly to plan. Whose plan? Don\'t worry about it.', 'I have a good feeling about this round.'],
       opportunist: ['The market for alliances is open.', 'Watching. Waiting. Calculating.'],
@@ -842,7 +883,11 @@
     const alive = s.players.filter(p => p.alive);
     const leader = alive.slice().sort((a, b) => lc[b.id] - lc[a.id] || tt[b.id] - tt[a.id])[0];
     const neutralNear = mine.some(t => T(s, t).adj.some(n => s.own[n] < 0));
-    return { lc, tt, me, mine, N, nb, border, leader: leader.id, leaderShare: lc[leader.id] / N, neutralNear };
+    // only glory wins: once the game is under way, a ruler that isn't ahead on glory has to go and take some
+    const late = s.round / s.maxRounds;
+    const rivalGlory = alive.filter(p => p.id !== pid).reduce((m, p) => Math.max(m, p.glory), 0);
+    const hungry = (late >= 0.3 && me.glory <= rivalGlory) || (s.round >= 4 && me.glory === 0);
+    return { lc, tt, me, mine, N, nb, border, leader: leader.id, leaderShare: lc[leader.id] / N, neutralNear, late, hungry };
   }
   function lastRoundFacts(s, pid) {
     const f = { betrayedBy: -1, captured: -1, capturedFrom: -1, lostTo: -1, lostTid: -1 };
@@ -875,13 +920,13 @@
       if (T(s, b.weakest).capitalOf === q) sc += 0.8;
       if (sc > best) { best = sc; target = q; }
     }
-    if (target >= 0 && per.aggr < 0.4 && !(mem.grudge[target] > 1) && target !== v.leader && (v.neutralNear || rng() > per.aggr)) target = -1;
+    if (target >= 0 && !v.hungry && per.aggr < 0.4 && !(mem.grudge[target] > 1) && target !== v.leader && (v.neutralNear || rng() > per.aggr)) target = -1;
     if (target >= 0 && s.round <= 2 && v.neutralNear && per.aggr < 0.8) target = -1;
     // betrayal of an ally?
     if (target >= 0 && s.allied[pid][target]) {
       const late = s.round / s.maxRounds;
       const b = v.border[target];
-      if (s.round >= 3 && b.mine > b.weakVal + 2 && rng() > per.loyal * (1.1 - late * 0.4)) mem.betray = target;
+      if (s.round >= 3 && b.mine > b.weakVal + 2 && rng() > per.loyal * (1.1 - late * 0.4) * (v.hungry ? 0.6 : 1)) mem.betray = target;
       else target = -1;
     }
     mem.target = target;
@@ -999,13 +1044,15 @@
       if (q >= 0 && !hostile(q)) continue;
       const isCap = q >= 0 && T(s, n).capitalOf === q;
       const need = tr[n] + (isCap ? CAPITAL_DEFENSE : 0) + 1 + (q >= 0 ? Math.round(1 + per.aggr) : 0);
-      let val = (T(s, n).rich ? 2.2 : 1) + (isCap ? 7 : 0) + (q < 0 ? 0.7 : 0.4);
+      // neutral land only feeds the army and matters less as the game goes on; rival land is glory
+      let val = (T(s, n).rich ? 2.2 : 1) + (isCap ? 7 : 0) + (q < 0 ? 0.7 * (1 - v.late * 0.8) : 0.4 + (me.took.includes(n) ? 0 : 0.9));
       if (q >= 0) {
         if (q === mem.target) val += 2;
         if (q === v.leader && v.leaderShare > 0.3) val += 1.2;
         val += (mem.grudge[q] || 0) * 0.5;
         val *= 0.5 + per.aggr;
-        if (per.aggr < 0.4 && q !== mem.target && !(mem.grudge[q] > 1)) continue;
+        if (v.hungry) val *= 1.5;
+        else if (per.aggr < 0.4 && q !== mem.target && !(mem.grudge[q] > 1)) continue;
       }
       cands.push({ from: t, to: n, need, val, score: val / need + rng() * 0.25, q });
     }
@@ -1062,7 +1109,7 @@
       : `the AI model ${p.model}`;
     const fate = p.alive ? 'survived' : `eliminated in round ${p.out.round}${p.out.by >= 0 ? ' by P' + (p.out.by + 1) : ''}`;
     const st = p.stats;
-    return `P${p.id + 1} ${p.name} (${p.colorName}) — ${kind}. Capital T${p.capital + 1}. ${fate}. Captures ${st.captures}, betrayals committed ${st.betrayals}, betrayed ${st.betrayed} times, peak land ${st.peakLand}${st.fumbles ? `, ${st.fumbles} failed model calls (a stand-in bot played those turns)` : ''}.`;
+    return `P${p.id + 1} ${p.name} (${p.colorName}) — ${kind}. Capital T${p.capital + 1}. ${fate}. Glory ${p.glory}, territories taken from rulers ${st.conquests}, all captures including neutral land ${st.captures}, betrayals committed ${st.betrayals}, betrayed ${st.betrayed} times, peak land ${st.peakLand}${st.fumbles ? `, ${st.fumbles} failed model calls (a stand-in bot played those turns)` : ''}.`;
   }
   function buildAnalysisPrompt(s) {
     const N = s.map.terr.length;
@@ -1096,16 +1143,17 @@
       const res = c.events.filter(e => ['betrayal', 'twoFaced', 'clash', 'battle', 'eliminated', 'victory'].includes(e.type)).map(e => '  ' + describe(s, e));
       if (res.length) lines.push('Results:', ...res);
       if (c.land) lines.push('Land after the round: ' + s.players.map(p => `P${p.id + 1} ${c.land[p.id]}`).join(', ') + ` (of ${N}).`);
+      if (c.glory) lines.push('Glory after the round: ' + s.players.map(p => `P${p.id + 1} ${c.glory[p.id]}`).join(', ') + ` (goal ${s.gloryGoal}).`);
     }
     const lc = landCounts(s), tt = troopTotals(s);
     lines.push('', 'FINAL STANDINGS');
-    rankings(s).forEach((id, i) => lines.push(`${i + 1}. ${P(id)}: ${lc[id]} territories, ${tt[id]} troops${s.players[id].alive ? '' : ', eliminated'}`));
-    if (s.winner) lines.push(`Winner: ${P(s.winner.pid)} (${s.winner.reason === 'dominion' ? `held at least ${s.winCount} territories` : s.winner.reason === 'last' ? 'last ruler standing' : 'most land after the final round'}).`);
+    rankings(s).forEach((id, i) => lines.push(`${i + 1}. ${P(id)}: ${s.players[id].glory} glory, ${lc[id]} territories, ${tt[id]} troops${s.players[id].alive ? '' : ', eliminated'}`));
+    if (s.winner) lines.push(s.winner.pid >= 0 ? `Winner: ${P(s.winner.pid)} (${victoryText(s, s.winner)}).` : 'No winner: nobody took any land from another ruler, so the game ended in a stalemate.');
     const ids = s.players.map(p => `"P${p.id + 1}"`).join(', ');
     lines.push('',
       'Write the post-game analysis. Respond with JSON exactly like:',
       '{"headline": "a punchy title for this game, max 10 words",',
-      ' "summary": "3-4 sentences: how the game unfolded and why the winner won",',
+      ' "summary": "3-4 sentences: how the game unfolded and why the winner won (or why nobody did)",',
       ' "players": [{"player": "P1", "style": "2-4 word label for how it played", "strategy": "2-3 sentences on what it tried to do and how that changed", "best": "its best move, citing the round", "worst": "its biggest mistake, citing the round", "honesty": "one sentence: did its words match its actions?", "grade": "A to F, with + or - allowed"}],',
       ' "moments": [{"round": 3, "title": "short title", "text": "1-2 sentences on the move and why it mattered"}],',
       ' "quotes": [{"player": "P2", "round": 4, "quote": "exact words from the record", "context": "one sentence: why it is telling, e.g. what they did next"}],',
@@ -1160,7 +1208,7 @@
       const last = s.chronicle[s.chronicle.length - 1];
       const i = top.findIndex(m => m.round === last.round);
       const prev = i >= 0 ? top.splice(i, 1)[0] : null;
-      const text = v.reason === 'dominion' ? `${nm(v.pid)} crosses the win line with ${last.land[v.pid]} territories.` : v.reason === 'last' ? `${nm(v.pid)} is the last ruler standing.` : `${nm(v.pid)} holds the most land when time runs out.`;
+      const text = v.reason === 'glory' ? `${nm(v.pid)} reaches the glory goal with ${s.players[v.pid].glory}.` : v.reason === 'last' ? `${nm(v.pid)} is the last ruler standing.` : `${nm(v.pid)} has the most glory when time runs out (${s.players[v.pid].glory}).`;
       top.push({ round: last.round, kind: 'victory', score: 9, title: `${nm(v.pid)} takes the island`, text: prev ? `${prev.title}. ${text}` : text, pids: [...new Set([v.pid, ...(prev ? prev.pids : [])])], tids: [...new Set([...(prev ? prev.tids : []), s.players[v.pid].capital])] });
     }
     return top.sort((a, b) => a.round - b.round).map(m => { delete m.score; return m; });
@@ -1252,9 +1300,9 @@
 
   /*ENGINE-END*/
   return {
-    MAX_MOVES, CAPITAL_DEFENSE, CAPITAL_GROWTH, RICH_GROWTH, WIN_SHARE, COLORS, PERSONAS, BOT_NAMES, BOT_PERSONAS,
+    MAX_MOVES, CAPITAL_DEFENSE, CAPITAL_GROWTH, RICH_GROWTH, CAPTURE_GLORY, CAPITAL_GLORY, gloryGoalFor, COLORS, PERSONAS, BOT_NAMES, BOT_PERSONAS,
     makeRng, hashStr, generateMap, createGame, beginRound, applyTalk, applyOrders, checkVictory,
-    territoriesOf, landCounts, troopTotals, rankings, neighborsOf, growthOf, isAdjacent, bfsDist,
+    territoriesOf, landCounts, troopTotals, gloryOf, rankings, victoryText, neighborsOf, growthOf, isAdjacent, bfsDist,
     describe, rulesText, buildTalkPrompt, buildOrdersPrompt, parseJSONLoose, validateTalk, validateOrders,
     resolvePlayer, resolveTerr, mockTalk, mockOrders, buildAnalysisPrompt, parseAnalysis, keyMoments, relations,
   };

@@ -106,7 +106,7 @@
     $('.feed-sub').textContent = App.humanPid >= 0 ? 'Rivals\' private messages and plans stay hidden until the end' : 'You see everything, including private messages';
     $('#composer').hidden = true; $('#orders-bar').hidden = true; $('#picker').hidden = true;
     $('#round-of').textContent = '/ ' + g.maxRounds;
-    $('#share-goal').textContent = `First to ${g.winCount} of ${g.map.terr.length} wins`;
+    $('#share-goal').textContent = `First to ${g.gloryGoal} glory wins`;
     $('#cost').hidden = !g.players.some(p => p.kind === 'llm');
     updateCost();
     setPhase('talk');
@@ -123,7 +123,7 @@
   async function runMatch(tk) {
     const g = App.g;
     await wait(App.background ? 300 : 600);
-    feedSys('flag', `The island of ${g.map.terr.length} territories awaits ${g.players.length} rulers. First to ${g.winCount} wins.`, 'war');
+    feedSys('flag', `The island of ${g.map.terr.length} territories awaits ${g.players.length} rulers. Only conquest scores: take land from a ruler for +${E.CAPTURE_GLORY} glory, storm a capital for +${E.CAPITAL_GLORY}. First to ${g.gloryGoal} glory wins. Neutral land earns nothing, and if nobody fights, nobody wins.`, 'war');
     while (!g.winner) {
       await playRound(tk);
       guard(tk);
@@ -140,7 +140,8 @@
     feedRound(g.round);
     renderPlayers();
     const left = g.maxRounds - g.round;
-    const roundBanner = banner('round', left === 0 ? 'Final round' : left === 1 ? 'Two rounds left' : `${g.maxRounds - g.round + 1} rounds left`, 'Round ' + g.round, '', 1100);
+    const bloodless = left <= 3 && g.players.every(p => p.glory === 0);
+    const roundBanner = banner('round', left === 0 ? 'Final round' : left === 1 ? 'Two rounds left' : `${g.maxRounds - g.round + 1} rounds left`, 'Round ' + g.round, bloodless ? 'No glory yet: if nobody attacks, nobody wins' : '', bloodless ? 1600 : 1100);
     if (growth.length) {
       await wait(350);
       for (const [t, n] of growth[0].gains) { mv.setTroops(t, g.troops[t]); mv.floater(t, '+' + n, '#9CF5C6'); }
@@ -398,8 +399,9 @@
     const vs = e.forces.map(f => `${f.pid >= 0 ? pn(g.players[f.pid]) : 'neutral'} ${f.troops}${f.def && e.bonus ? `<small>+${e.bonus}</small>` : ''}`).join(' vs ');
     if (quick) return;
     if (e.captured) {
-      feedEv('capture', e.capital ? 'crown' : 'flag', `${pn(win)} ${vb(win, e.capital ? 'storms the capital' : 'captures')} <b>${esc(T.name)}</b> from ${def ? pn(def) : 'neutral'} <span class="vs">(${vs})</span>`, 'war');
-      caption(`${win.name} takes ${T.name}`, def ? `from ${def.name}, ${e.left} troops left standing` : `${e.left} troops left`);
+      feedEv('capture', e.capital ? 'crown' : 'flag', `${pn(win)} ${vb(win, e.capital ? 'storms the capital' : 'captures')} <b>${esc(T.name)}</b> from ${def ? pn(def) : 'neutral'} <span class="vs">(${vs})</span>${e.glory ? ` <span class="glory-chip">${icon('trophy')}+${e.glory} glory</span>` : ''}`, 'war');
+      caption(`${win.name} takes ${T.name}`, def ? `from ${def.name}, ${e.left} troops left standing${e.glory ? ` · +${e.glory} glory (${win.glory}/${g.gloryGoal})` : ''}` : `${e.left} troops left`);
+      if (e.glory) mv.floater(t, `+${e.glory} GLORY`, '#FFD66B');
     } else {
       feedEv('hold', 'swords', `${def ? pn(def) : 'Neutral'} ${vb(def, 'holds')} <b>${esc(T.name)}</b> <span class="vs">(${vs})</span>`, 'war');
       caption(`${T.name} holds`, `${def ? def.name : 'The locals'} beat${def ? 's' : ''} back the attack`);
@@ -414,7 +416,17 @@
     $('#feed').classList.remove('fair');
     const w = g.winner;
     const p = g.players[w.pid];
-    if (!p) return;
+    if (!p) {
+      // nobody took anything by force: no conqueror, no winner
+      feedBig('win', 'skull', 'Stalemate', 'Nobody took a single territory from a rival, so nobody wins. Peace is a loss for everyone.');
+      caption('Stalemate', 'Nobody conquered anything, so nobody wins');
+      if (!App.background) startAnalysis(tk);
+      await banner('fall', 'Stalemate', 'Nobody wins', 'Not one ruler took land by force', 2200);
+      guard(tk);
+      if (App.background) { await wait(2500); startMatch(demoSetup(), { background: true, speed: 2 }); return; }
+      showVictory();
+      return;
+    }
     feedBig('win', 'crown', 'Victory', `${pn(p)} ${reasonText(g, w)}`);
     caption(`${p.name} wins`, reasonText(g, w));
     if (!App.background) startAnalysis(tk);
@@ -424,10 +436,11 @@
     showVictory();
   }
   function reasonText(g, w) {
-    const lc = E.landCounts(g);
-    if (w.reason === 'dominion') return `holds ${lc[w.pid]} of ${g.map.terr.length} territories`;
+    const p = g.players[w.pid];
+    if (!p) return 'nobody took land by force, so nobody wins';
+    if (w.reason === 'glory') return `conquers ${p.glory} glory and reaches the goal of ${g.gloryGoal}`;
     if (w.reason === 'last') return 'is the last ruler standing';
-    return `holds the most land after ${g.maxRounds} rounds (${lc[w.pid]} territories)`;
+    return `has the most glory after ${g.maxRounds} rounds (${p.glory})`;
   }
 
   // ───────────── post-game analysis ─────────────
@@ -519,19 +532,19 @@
       <div class="an-cta"><button class="primary-btn" data-act="debrief">${icon('spark')}<span>Open the analysis</span></button><button class="ghost-btn" data-act="replay">${icon('play')}<span>Replay the key moves</span></button></div>`;
   }
 
-  // ── momentum: territories per ruler per round, a line each ──
+  // ── momentum: the glory race, a line per ruler per round, up to the goal ──
   function momentumSvg() {
     const g = App.g, C = g.chronicle, R = C.length;
     const series = g.players.map(p => {
-      const pts = [[0, 1]];
+      const pts = [[0, 0]];
       for (const c of C) {
-        if (!c.land) break;
-        pts.push([c.round, c.land[p.id]]);
+        if (!c.glory) break;
+        pts.push([c.round, c.glory[p.id]]);
         if (p.out && p.out.round === c.round) break;
       }
       return { p, pts };
     });
-    const maxY = Math.max(g.winCount, ...series.flatMap(s => s.pts.map(x => x[1]))) + 1;
+    const maxY = Math.max(g.gloryGoal, ...series.flatMap(s => s.pts.map(x => x[1]))) + 1;
     const narrow = isPhone(), W = narrow ? 390 : 560, H = narrow ? 230 : 250, L = 28, Rm = narrow ? 84 : 92, T = 16, B = 28;
     const x = r => L + (r / Math.max(1, R)) * (W - L - Rm), y = v => T + (1 - v / maxY) * (H - T - B);
     const step = maxY > 16 ? 5 : maxY > 8 ? 2 : 1;
@@ -539,7 +552,7 @@
     for (let v = 0; v <= maxY; v += step) grid += `<line x1="${L}" x2="${W - Rm}" y1="${y(v)}" y2="${y(v)}" class="mg"/><text x="${L - 8}" y="${y(v) + 4}" class="mt" text-anchor="end">${v}</text>`;
     const xEvery = R > (narrow ? 8 : 12) ? 2 : 1;
     for (let r = 0; r <= R; r += xEvery) grid += `<text x="${x(r)}" y="${H - 8}" class="mt" text-anchor="middle">${r === 0 ? 'start' : 'R' + r}</text>`;
-    const win = `<line x1="${L}" x2="${W - Rm}" y1="${y(g.winCount)}" y2="${y(g.winCount)}" class="mwin"/><text x="${W - Rm + 6}" y="${y(g.winCount) + 4}" class="mt">win line ${g.winCount}</text>`;
+    const win = `<line x1="${L}" x2="${W - Rm}" y1="${y(g.gloryGoal)}" y2="${y(g.gloryGoal)}" class="mwin"/><text x="${L + 6}" y="${y(g.gloryGoal) - 5}" class="mt">glory goal ${g.gloryGoal}</text>`;
     // moment markers along the bottom
     const moments = replayMoments();
     const marks = moments.map((m, i) => `<g class="mmark" data-act="replay" data-i="${i}" tabindex="0"><title>Replay round ${m.round}: ${esc(m.title)}</title><line x1="${x(m.round)}" x2="${x(m.round)}" y1="${T}" y2="${H - B}" /><circle cx="${x(m.round)}" cy="${H - B}" r="8"/><text x="${x(m.round)}" y="${H - B + 3.5}" text-anchor="middle">${i + 1}</text></g>`).join('');
@@ -547,7 +560,7 @@
     // betrayals: a red ring on the betrayer's line; eliminations: an x at the end
     let dots = '';
     for (const c of C) for (const e of c.events) {
-      if (e.type === 'betrayal' && c.land) dots += `<circle cx="${x(c.round)}" cy="${y(c.land[e.pid])}" r="5" class="mbet"><title>Round ${c.round}: ${esc(g.players[e.pid].name)} betrays ${esc(g.players[e.victim].name)}</title></circle>`;
+      if (e.type === 'betrayal' && c.glory) dots += `<circle cx="${x(c.round)}" cy="${y(c.glory[e.pid])}" r="5" class="mbet"><title>Round ${c.round}: ${esc(g.players[e.pid].name)} betrays ${esc(g.players[e.victim].name)}</title></circle>`;
     }
     // end labels, pushed apart so they never overlap
     const ends = series.map(({ p, pts }) => ({ p, r: pts[pts.length - 1][0], v: pts[pts.length - 1][1], yy: y(pts[pts.length - 1][1]) }));
@@ -557,7 +570,7 @@
       ? `<circle cx="${x(e.r)}" cy="${y(e.v)}" r="4.5" style="fill:${e.p.color}" class="mend"/>`
       : `<g class="mx" style="color:${e.p.color}"><title>${esc(e.p.name)} eliminated in round ${e.r}</title><circle cx="${x(e.r)}" cy="${y(e.v)}" r="6"/><path d="M${x(e.r) - 3} ${y(e.v) - 3}l6 6M${x(e.r) + 3} ${y(e.v) - 3}l-6 6"/></g>`).join('');
     const labels = lab.map(e => `<text x="${W - Rm + 10}" y="${e.yy + 4}" class="mlab"><tspan style="fill:${e.p.color}">●</tspan> ${esc(e.p.name.length > 13 ? e.p.name.slice(0, 12) + '…' : e.p.name)} ${e.v}</text>`).join('');
-    return `<div class="mom" data-r="${R}" data-l="${L}" data-w="${W}" data-rm="${Rm}"><svg viewBox="0 0 ${W} ${H}" class="momsvg" role="img" aria-label="Territories held by each ruler, round by round">${grid}${win}${lines}<line class="mcross" y1="${T}" y2="${H - B}" x1="0" x2="0" visibility="hidden"/><rect class="mhit" x="${L}" y="${T}" width="${W - L - Rm}" height="${H - T - B}"/>${marks}${dots}${endMarks}${labels}</svg><div class="mtip" hidden></div></div>
+    return `<div class="mom" data-r="${R}" data-l="${L}" data-w="${W}" data-rm="${Rm}"><svg viewBox="0 0 ${W} ${H}" class="momsvg" role="img" aria-label="Glory won by each ruler, round by round">${grid}${win}${lines}<line class="mcross" y1="${T}" y2="${H - B}" x1="0" x2="0" visibility="hidden"/><rect class="mhit" x="${L}" y="${T}" width="${W - L - Rm}" height="${H - T - B}"/>${marks}${dots}${endMarks}${labels}</svg><div class="mtip" hidden></div></div>
       <div class="mlegend">${g.players.map(p => `<span><i style="--c:${p.color}"></i>${esc(p.name)}</span>`).join('')}<span><b class="lg-bet"></b>betrayal</span><span><b class="lg-out">×</b>eliminated</span><span><b class="lg-mark">1</b>key move (click to replay)</span></div>`;
   }
   function bindMomentum(root) {
@@ -571,8 +584,8 @@
       const r = Math.max(0, Math.min(R, Math.round((p.x - L) / (W - L - Rm) * R)));
       const cx = L + r / Math.max(1, R) * (W - L - Rm);
       cross.setAttribute('x1', cx); cross.setAttribute('x2', cx); cross.setAttribute('visibility', 'visible');
-      const land = r === 0 ? g.players.map(() => 1) : g.chronicle[r - 1].land;
-      const rows = g.players.map(q => ({ q, v: land[q.id], out: q.out && q.out.round < r })).filter(x => !x.out).sort((a, b) => b.v - a.v);
+      const glory = r === 0 ? g.players.map(() => 0) : g.chronicle[r - 1].glory;
+      const rows = g.players.map(q => ({ q, v: glory[q.id], out: q.out && q.out.round < r })).filter(x => !x.out).sort((a, b) => b.v - a.v);
       tip.innerHTML = `<b>${r === 0 ? 'Start' : 'After round ' + r}</b>${rows.map(x => `<div><i style="--c:${x.q.color}"></i>${esc(x.q.name)}<span>${x.v}</span></div>`).join('')}`;
       tip.hidden = false;
       const bw = box.clientWidth, px = cx / W * bw;
@@ -640,7 +653,7 @@
 
   function debriefHtml() {
     const g = App.g, a = App.analysis || { status: 'off' }, d = anData(), loading = anLoading();
-    const w = g.players[g.winner.pid] || g.players[0];
+    const w = g.players[g.winner.pid] || { name: 'Nobody', color: '#8a93a8' };
     const f = gameFacts(g), moments = replayMoments();
     const lc = E.landCounts(g), order = E.rankings(g);
     const quotes = d ? d.quotes : fallbackQuotes();
@@ -649,7 +662,7 @@
       return `<div class="an-p" style="--c:${p.color}">
         <div class="an-ph"><span class="an-rank">#${rank}</span>${whoChip(pid)}${x && x.style ? `<span class="an-style">${esc(x.style)}</span>` : ''}${x && x.grade ? `<span class="an-grade g-${x.grade[0]}" title="Analyst's grade">${esc(x.grade)}</span>` : ''}</div>
         <div class="an-model">${esc(subtitle(p))}</div>
-        <div class="an-stats"><span><b>${lc[pid]}</b>land</span><span><b>${st.peakLand}</b>peak</span><span><b>${st.captures}</b>captured</span><span><b>${st.whispers}</b>whispers</span><span class="${st.betrayals ? 'red' : ''}"><b>${st.betrayals}</b>betrayals</span><span><b>${p.alive ? 'alive' : 'out R' + p.out.round}</b>fate</span></div>
+        <div class="an-stats"><span class="gold"><b>${p.glory}</b>glory</span><span><b>${lc[pid]}</b>land</span><span><b>${st.peakLand}</b>peak</span><span><b>${st.captures}</b>captured</span><span><b>${st.whispers}</b>whispers</span><span class="${st.betrayals ? 'red' : ''}"><b>${st.betrayals}</b>betrayals</span><span><b>${p.alive ? 'alive' : 'out R' + p.out.round}</b>fate</span></div>
         ${x ? `${x.strategy ? `<p>${esc(x.strategy)}</p>` : ''}
           ${x.best ? `<div class="an-kv good"><b>Best move</b>${esc(x.best)}</div>` : ''}
           ${x.worst ? `<div class="an-kv bad"><b>Mistake</b>${esc(x.worst)}</div>` : ''}
@@ -660,16 +673,16 @@
     return `
       <div class="db-hero" style="--pc:${w.color}">
         <div class="an-head"><span class="an-k">${icon('spark')}Game analysis</span><span class="an-by">${analystLine()}</span></div>
-        <h2>${esc(d && d.headline ? d.headline : `${w.name} wins`)}</h2>
+        <h2>${esc(d && d.headline ? d.headline : g.winner.pid >= 0 ? `${w.name} wins` : 'Stalemate: nobody wins')}</h2>
         ${d && d.summary ? `<p class="an-sum">${esc(d.summary)}</p>` : loading ? `<div class="an-loading"><span class="dots"><i></i><i></i><i></i></span>${esc(prettyModel(a.ref))} is reading ${f.pub + f.priv} messages, every private plan and every order. The charts below are ready now.</div>${skel(3)}`
           : a.status === 'error' ? `<div class="an-error">${icon('alert')}<span>The AI write-up failed: ${esc(a.error)}</span><button class="ghost-btn small" data-act="an-retry">${icon('refresh')}<span>Try again</span></button></div>`
-          : `<p class="an-sum dim">${esc(w.name)} ${esc(reasonText(g, g.winner))}. Add an API key in setup and an AI analyst will explain each ruler's strategy here.</p>`}
+          : `<p class="an-sum dim">${esc(g.winner.pid >= 0 ? `${w.name} ${reasonText(g, g.winner)}` : 'Nobody took land by force, so nobody wins')}. Add an API key in setup and an AI analyst will explain each ruler's strategy here.</p>`}
         <div class="db-cta">${moments.length ? `<button class="primary-btn" data-act="replay">${icon('play')}<span>Replay the ${moments.length} key moves on the map</span></button>` : ''}
           <div class="db-facts"><span><b>${f.rounds}</b> rounds</span><span><b>${f.pub}</b> public</span><span><b>${f.priv}</b> private messages</span><span class="${f.betrayals ? 'red' : ''}"><b>${f.betrayals}</b> betrayal${f.betrayals === 1 ? '' : 's'}</span><span><b>${f.falls}</b> capital${f.falls === 1 ? '' : 's'} fell</span></div></div>
       </div>
       ${d && d.turningPoint ? `<div class="an-turn"><b>Turning point</b>${esc(d.turningPoint)}</div>` : ''}
       <div class="db-grid">
-        <div class="db-card"><div class="an-sec">Momentum <small>territories held after each round</small></div>${momentumSvg()}${rivalryFacts()}</div>
+        <div class="db-card"><div class="an-sec">Glory race <small>glory won by force after each round</small></div>${momentumSvg()}${rivalryFacts()}</div>
         <div class="db-card"><div class="an-sec">Who fought whom <small>hover a line for details</small></div>${relationsSvg()}</div>
       </div>
       ${moments.length ? `<div class="an-sec">Key moves <small>click one to replay it on the map</small></div><ol class="db-moments">${moments.map((m, i) => `<li data-act="replay" data-i="${i}" tabindex="0"><span class="an-r">R${m.round}</span><div><b>${esc(m.title)}</b> ${esc(m.text)}</div><span class="db-play">${icon('play')}</span></li>`).join('')}</ol>` : ''}
@@ -938,9 +951,9 @@
     const lc = E.landCounts(g), tt = E.troopTotals(g);
     const N = g.map.terr.length;
     const alive = g.players.filter(p => p.alive);
-    const top = Math.max(...alive.map(p => lc[p.id]));
-    const leaders = alive.filter(p => lc[p.id] === top);
-    const leader = leaders.length === 1 && g.round > 1 ? leaders[0].id : -1;
+    const top = Math.max(...alive.map(p => p.glory));
+    const leaders = alive.filter(p => p.glory === top);
+    const leader = leaders.length === 1 && top > 0 ? leaders[0].id : -1;
     const order = E.rankings(g);
     $('#players').innerHTML = order.map(id => {
       const p = g.players[id];
@@ -955,7 +968,7 @@
         <div style="min-width:0">
           <div class="pname"><span class="nm">${esc(p.name)}</span>${p.kind === 'human' ? '<span class="pbadge-you">YOU</span>' : ''}${status}</div>
           <div class="pmodel" title="${esc(subtitle(p))}">${esc(subtitle(p))}</div>
-          <div class="pstats"><span title="Territories">${icon('flag')}<b>${lc[p.id]}</b></span><span title="Troops">${icon('swords')}<b>${tt[p.id]}</b></span>
+          <div class="pstats"><span class="pglory" title="Glory: won only by taking land from other rulers. First to ${g.gloryGoal} wins">${icon('trophy')}<b>${p.glory}</b><small>/${g.gloryGoal}</small></span><span title="Territories">${icon('flag')}<b>${lc[p.id]}</b></span><span title="Troops">${icon('swords')}<b>${tt[p.id]}</b></span>
             ${p.stats.betrayals ? `<span title="Betrayals committed" style="color:var(--red)">${icon('dagger')}<b style="color:var(--red)">${p.stats.betrayals}</b></span>` : ''}
             <span class="pallies" title="Allies">${allies.map(q => `<i style="--c:${q.color}" title="Allied with ${esc(q.name)}"></i>`).join('')}</span></div>
           ${allies.length ? `<div class="pallies-row">${icon('chain')}<span>Allied with ${allies.map(q => `<b style="color:${q.color}">${esc(q.name)}</b>`).join(', ')}</span></div>` : ''}
@@ -965,8 +978,7 @@
     const bar = $('#share-bar');
     const neutralCount = g.own.filter(o => o < 0).length;
     bar.innerHTML = order.filter(id => lc[id] > 0).map(id => `<div class="seg" style="width:${lc[id] / N * 100}%;background:${g.players[id].color}" title="${esc(g.players[id].name)}: ${lc[id]}"></div>`).join('') +
-      (neutralCount ? `<div class="seg neutral" style="width:${neutralCount / N * 100}%" title="Neutral: ${neutralCount}"></div>` : '') +
-      `<div class="goal" style="left:${g.winCount / N * 100}%" title="Win line: ${g.winCount}"></div>`;
+      (neutralCount ? `<div class="seg neutral" style="width:${neutralCount / N * 100}%" title="Neutral: ${neutralCount}"></div>` : '');
   }
   function renderTyping() {
     const g = App.g, el = $('#typing');
@@ -1138,7 +1150,7 @@
         <div><b><i>1</i>Talk</b>Everyone talks at once. Each ruler posts one <strong>public</strong> message, can send up to two <strong>private</strong> messages, and can offer <strong>alliances</strong>. Two rulers who offer each other an alliance become allies. You can read all of it, including their private plans.</div>
         <div><b><i>2</i>Orders</b>Then each ruler secretly gives up to <strong>3 orders</strong>, sending troops from its land to a neighboring territory. Every army moves at the same moment.</div>
         <div><b><i>3</i>Battle</b>The <strong>biggest army wins</strong> a territory and loses as many troops as the runner-up had. Land grows troops every round: <strong>+1</strong>, rich land <strong>+2</strong>, capitals <strong>+3</strong>.</div>
-        <div><b><i>4</i>Win</b>Capture a rival's <strong>capital</strong> and you absorb its whole empire. First to hold <strong>half the island</strong> wins, otherwise the most land after the last round. Attacking an ally is announced as a <strong>betrayal</strong>.</div>
+        <div><b><i>4</i>Conquer</b>Only force wins. Take a territory from another ruler for <strong>+1 glory</strong>, storm a rival's <strong>capital</strong> for <strong>+5</strong> and absorb its whole empire. Neutral land earns no glory. First to the <strong>glory goal</strong> wins, otherwise the most glory after the last round. If nobody fights, <strong>nobody wins</strong>. Attacking an ally is announced as a <strong>betrayal</strong>.</div>
       </div>
       <div class="modal-actions"><button class="primary-btn" data-close>Got it</button></div>`);
   }
@@ -1302,19 +1314,22 @@
     const best = (f, min) => { const s = g.players.slice().sort((a, b) => f(b) - f(a)); return f(s[0]) >= (min || 1) && (s.length < 2 || f(s[0]) > f(s[1])) ? s[0] : null; };
     const aw = (k, pl, d) => pl && awards.push(`<div class="award"><div class="a-k">${k}</div><div class="a-n" ><i style="--c:${pl.color}"></i>${esc(pl.name)}</div><div class="a-d">${d}</div></div>`);
     const stab = best(x => x.stats.betrayals); aw('Backstabber', stab, stab && `${stab.stats.betrayals} betrayal${stab.stats.betrayals > 1 ? 's' : ''}`);
-    const conq = best(x => x.stats.captures); aw('Conqueror', conq, conq && `${conq.stats.captures} territories captured`);
+    const conq = best(x => x.stats.conquests); aw('Conqueror', conq, conq && `took ${conq.stats.conquests} territor${conq.stats.conquests > 1 ? 'ies' : 'y'} from rivals`);
     const ks = best(x => x.stats.kills); aw('Kingslayer', ks, ks && `toppled ${ks.stats.kills} capital${ks.stats.kills > 1 ? 's' : ''}`);
     const talk = best(x => x.stats.whispers, 3); aw('Silver tongue', talk, talk && `${talk.stats.whispers} private messages`);
     const vic = best(x => x.stats.betrayed); aw('Most betrayed', vic, vic && `stabbed ${vic.stats.betrayed} time${vic.stats.betrayed > 1 ? 's' : ''}`);
     const fum = best(x => x.stats.fumbles); aw('Butterfingers', fum, fum && `${fum.stats.fumbles} failed model call${fum.stats.fumbles > 1 ? 's' : ''}`);
     const anyLLM = g.players.some(x => x.kind === 'llm');
-    modal(`<div class="victory" style="--pc:${p.color}">
-      <svg class="v-crown"><use href="#i-crown"/></svg>
+    modal(`<div class="victory${p ? '' : ' stalemate'}" style="--pc:${p ? p.color : '#8a93a8'}">
+      ${p ? `<svg class="v-crown"><use href="#i-crown"/></svg>
       ${avatar(p, 'v-avatar')}
       <h2>${esc(p.name)} wins!</h2>
-      <p class="sub">${esc(p.name)} ${esc(reasonText(g, w))}${p.kind === 'llm' ? ` · ${esc(p.model)}` : ''}</p>
-      <table class="standings"><thead><tr><th>#</th><th>Ruler</th><th>Land</th><th>Troops</th><th>Captured</th><th>Betrayals</th>${anyLLM ? '<th>Cost</th>' : ''}<th></th></tr></thead><tbody>
-      ${order.map((id, i) => { const q = g.players[id]; const u = App.usage[id]; return `<tr><td>${i + 1}</td><td class="nm"><i style="--c:${q.color}"></i>${esc(q.name)} <small>${esc(subtitle(q))}</small></td><td>${lc[id]}</td><td>${tt[id]}</td><td>${q.stats.captures}</td><td>${q.stats.betrayals}</td>${anyLLM ? `<td>${u ? '$' + u.cost.toFixed(3) : '–'}</td>` : ''}<td style="color:${q.alive ? 'var(--green)' : 'var(--red)'}">${q.alive ? 'alive' : 'out R' + q.out.round}</td></tr>`; }).join('')}
+      <p class="sub">${esc(p.name)} ${esc(reasonText(g, w))}${p.kind === 'llm' ? ` · ${esc(p.model)}` : ''}</p>`
+      : `<svg class="v-crown"><use href="#i-skull"/></svg>
+      <h2>Stalemate. Nobody wins.</h2>
+      <p class="sub">Not one ruler took land from another in ${g.maxRounds} rounds. Without conquest there is no conqueror.</p>`}
+      <table class="standings"><thead><tr><th>#</th><th>Ruler</th><th>Glory</th><th>Land</th><th>Troops</th><th title="Territories taken from other rulers">Taken</th><th>Betrayals</th>${anyLLM ? '<th>Cost</th>' : ''}<th></th></tr></thead><tbody>
+      ${order.map((id, i) => { const q = g.players[id]; const u = App.usage[id]; return `<tr><td>${i + 1}</td><td class="nm"><i style="--c:${q.color}"></i>${esc(q.name)} <small>${esc(subtitle(q))}</small></td><td class="gold"><b>${q.glory}</b></td><td>${lc[id]}</td><td>${tt[id]}</td><td>${q.stats.conquests}</td><td>${q.stats.betrayals}</td>${anyLLM ? `<td>${u ? '$' + u.cost.toFixed(3) : '–'}</td>` : ''}<td style="color:${q.alive ? 'var(--green)' : 'var(--red)'}">${q.alive ? 'alive' : 'out R' + q.out.round}</td></tr>`; }).join('')}
       </tbody></table>
       ${awards.length ? `<div class="awards">${awards.join('')}</div>` : ''}
       <section class="analysis" id="analysis" hidden></section>
@@ -1323,7 +1338,7 @@
     $('#v-again').addEventListener('click', () => { closeModal(); startMatch(App.setup, {}); });
     $('#v-new').addEventListener('click', () => { closeModal(); showSetup(); });
     renderAnalysis();
-    confetti(g.players.map(x => x.color).concat(['#FFD66B', '#ffffff']));
+    if (p) confetti(g.players.map(x => x.color).concat(['#FFD66B', '#ffffff']));
   }
 
   function confetti(colors) {

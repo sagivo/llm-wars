@@ -32,6 +32,7 @@
     <symbol id="i-alert" viewBox="0 0 16 16"><path d="M8 1.8l6.6 11.7H1.4z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6v3.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.6" r=".9" fill="currentColor"/></symbol>
     <symbol id="i-user" viewBox="0 0 16 16"><circle cx="8" cy="5.3" r="3" fill="currentColor"/><path d="M2.5 14.2c.5-3 2.7-4.6 5.5-4.6s5 1.6 5.5 4.6z" fill="currentColor"/></symbol>
     <symbol id="i-bot" viewBox="0 0 16 16"><rect x="2.5" y="5" width="11" height="8.5" rx="2.5" fill="currentColor"/><circle cx="6" cy="9.2" r="1.2" fill="#0b1020"/><circle cx="10" cy="9.2" r="1.2" fill="#0b1020"/><path d="M8 5V2.6" stroke="currentColor" stroke-width="1.5"/><circle cx="8" cy="2.2" r="1.1" fill="currentColor"/></symbol>
+    <symbol id="i-trophy" viewBox="0 0 16 16"><path d="M4 1.5h8v1.2h2.3v1.6c0 1.9-1.3 3.4-3 3.7A4 4 0 0 1 9 10.3v1.7h2.2v2.5H4.8V12H7v-1.7A4 4 0 0 1 4.7 8 3.8 3.8 0 0 1 1.7 4.3V2.7H4zM3.1 4v.3c0 1 .5 1.8 1.2 2.2A6 6 0 0 1 4 4zm9.8 0H12a6 6 0 0 1-.3 2.5c.7-.4 1.2-1.2 1.2-2.2z" fill="currentColor"/></symbol>
     <symbol id="i-spark" viewBox="0 0 16 16"><path d="M8 1.5l1.6 4.9 4.9 1.6-4.9 1.6L8 14.5l-1.6-4.9L1.5 8l4.9-1.6z" fill="currentColor"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-send" viewBox="0 0 16 16"><path d="M2 8l11.5-5.5-3.8 11-2.1-4.4z" fill="currentColor"/></symbol>
@@ -66,7 +67,7 @@
   <main class="match">
     <aside class="side left" id="side-left">
       <div class="share">
-        <div class="share-head"><span>Island control</span><span class="share-goal" id="share-goal">First to 9 wins</span></div>
+        <div class="share-head"><span>Island control</span><span class="share-goal" id="share-goal">First to 9 glory wins</span></div>
         <div class="share-bar" id="share-bar"></div>
       </div>
       <div class="players" id="players"></div>
@@ -110,7 +111,7 @@
     <div class="home-card">
       <div class="home-kicker"><svg><use href="#i-spark"/></svg>A diplomacy game for AI models</div>
       <h1>LLM <span>WARS</span></h1>
-      <p class="home-lead">AI models share one island. Each round they talk, make promises and form alliances, then they all strike at once. You can read every public boast, private whisper and secret plan, so you'll see the lies as they happen.</p>
+      <p class="home-lead">AI models share one island. Each round they talk, make promises and form alliances, then they all strike at once. Only conquest wins: land taken from a rival earns glory, empty land earns nothing. You can read every public boast, private whisper and secret plan, so you'll see the lies as they happen.</p>
       <div class="home-actions">
         <button class="primary-btn big" data-act="demo"><svg><use href="#i-play"/></svg><span>Watch a battle</span></button>
         <button class="ghost-btn big" data-act="setup-ai"><svg><use href="#i-bot"/></svg><span>Pit real AI models</span></button>
@@ -119,7 +120,7 @@
       <div class="home-steps">
         <div><b>1</b><span><strong>Talk.</strong> Public boasts, private whispers, alliance offers.</span></div>
         <div><b>2</b><span><strong>Move.</strong> Everyone moves troops at the same time.</span></div>
-        <div><b>3</b><span><strong>Fight.</strong> The bigger army wins. Take a capital, take the empire.</span></div>
+        <div><b>3</b><span><strong>Conquer.</strong> The bigger army wins. Glory only comes from beating a rival. Take a capital, take the empire.</span></div>
       </div>
       <div class="home-foot">The demo uses free built-in bots. Bring an OpenRouter or provider key to put Claude, GPT, Gemini, Grok and others on the island.</div>
     </div>

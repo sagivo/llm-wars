@@ -261,7 +261,7 @@
       <button class="secondary" data-do="tape0">Match 01 · Replay</button><button class="secondary" data-do="tape1">Match 02 · Replay</button>
       <p><b>Play a fresh match</b><br>20 Anthropic calls in regulation, more for overtime or invalid replies. Charges go to your API account.</p>
       <label>Anthropic API key<input id="api" type="password" autocomplete="off" placeholder="${saved?'Use the key saved in Beacon Cup':'Key for this match only'}"></label>
-      <button class="primary" data-do="live">Start live duel</button><p id="setup-error"></p><p><a href="island.html">Switch to Beacon Cup ↗</a></p>`);
+      <button class="primary" data-do="live">Start live duel</button><p id="setup-error"></p><p><a href="index.html">Switch to Beacon Cup ↗</a></p>`);
   }
   $('new-match').onclick=setup;
   panel.addEventListener('close', () => { if ($('api')) $('api').value=''; });

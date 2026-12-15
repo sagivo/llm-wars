@@ -16,14 +16,14 @@ Play it at **https://llm-wars.pages.dev**. No build step, no framework.
    - **Weapons** cost 5, 10, 15 for levels 1 to 3. Attack only, for every soldier you own.
 4. **Battle.** Every soldier fights at strength 2, plus its ruler's weapons level when attacking or the fort level when defending. **Power = soldiers × strength.** The stronger side wins and loses soldiers worth the loser's power. Ties go to the defender. Armies crossing the same border clash there first, both as attackers.
 
-**Take a rival's capital and you absorb its whole empire and its treasury.** Every capital starts with a level 1 fort.
+**Take a rival's capital and you absorb its whole empire and its treasury.** Every capital starts with a level 1 fort. Lose your own capital and you are out, unless you stormed another capital that same round: then your court moves there and you fight on.
 
 **Glory is the only score, and only battle earns it:**
 - +1 for each territory you take from another ruler (once per territory, so allies can't farm it by swapping land)
 - +1 for beating back another ruler's attack of 3 or more soldiers, so hurling an army at a fortress feeds your enemy
 - +5 for storming a rival's capital
 
-The first ruler to reach the glory goal (2 × rulers + 2: 6 in a duel, 12 with five rulers) with more glory than anyone else wins, and so does the last ruler standing. After the last round the most glory wins, with land as the tie-break. If nobody has fought, **nobody wins**.
+The first ruler to reach the glory goal (2 × rulers + 2: 6 in a duel, 12 with five rulers) with more glory than anyone else wins, and so does the last ruler standing. Otherwise the game ends after the last round and the leader wins: most glory, then most land, then the biggest army, then the most gold. **There is always exactly one winner.** Every round, players are shown the standings as if the game ended now, so they have to weigh the rounds left against their position: sit on a lead, or go take one.
 
 There is no single best plan, and the debrief labels the one each ruler actually played:
 - a **land grab** builds the economy but leaves land thinly held
@@ -57,7 +57,7 @@ Keys stay in your browser (localStorage). They are sent with each call, either d
 
 ```bash
 node server.mjs              # http://localhost:8787  (static site + /api/chat proxy)
-node test/engine.test.mjs    # 47 engine tests
+node test/engine.test.mjs    # 51 engine tests
 ```
 
 **Deploy:** Cloudflare Pages is connected to this repo and redeploys on every merge to `main` (other branches and PRs get preview URLs). There's no build step; `functions/api/chat.js` becomes the `/api/chat` proxy.

@@ -214,10 +214,26 @@ check('start: capitals hold 6 soldiers behind a level 1 fort, every ruler has 5 
   s.round = s.maxRounds + 1;
   s.own = s.own.map((_, i) => (i < 9 ? 0 : 1));
   const w0 = E.checkVictory(s);
-  check('victory: if nobody fought by the last round, nobody wins', w0 && w0.pid === -1 && w0.reason === 'stalemate' && /nobody wins/.test(E.describe(s, Object.assign({ type: 'victory' }, w0))));
+  check('victory: no stalemate, if nobody has glory at the end the most land wins', w0 && w0.pid === 0 && w0.reason === 'time' && /territories, 9 to 3/.test(E.victoryText(s, w0)), w0 && E.victoryText(s, w0));
   s.players[2].glory = 1;
   const w = E.checkVictory(s);
   check('victory: after the last round the most glory wins, not the most land', w && w.pid === 2 && w.reason === 'time');
+  s.players[2].glory = 0;
+  s.own = s.own.map((_, i) => (i < 6 ? 0 : 1)); s.troops.fill(1); s.troops[11] = 5;
+  const w2 = E.checkVictory(s);
+  check('victory: tied on glory and land, the bigger army wins', w2 && w2.pid === 1 && /soldiers/.test(E.victoryText(s, w2)), w2 && E.victoryText(s, w2));
+}
+{
+  // two rulers storm each other's capitals through different borders in the same round
+  const s = board(5, 3);
+  const [a, b, c] = chain(s);
+  moveCap(s, 0, a); moveCap(s, 1, c);
+  const d = s.map.terr[a].adj.find(x => x !== b && x !== c);
+  s.own[b] = 0; s.troops[b] = 10; s.own[d] = 1; s.troops[d] = 10; s.troops[a] = 1; s.troops[c] = 1;
+  const ev = E.applyOrders(s, { 0: [{ from: b, to: c, troops: 10 }], 1: [{ from: d, to: a, troops: 10 }] });
+  const P0 = s.players[0], P1 = s.players[1];
+  check('mutual capital storm: both courts move and both rulers fight on', P0.alive && P1.alive && P0.capital === c && P1.capital === a && s.map.terr[c].capitalOf === 0 && s.map.terr[a].capitalOf === 1 && ev.filter(e => e.type === 'relocated').length === 2 && P0.glory >= 5 && P1.glory >= 5 && !s.winner, JSON.stringify(ev.map(e => e.type)));
+  check('a former capital keeps paying 3', E.incomeOfTerr(s, a) === 3 && E.incomeOfTerr(s, c) === 3);
 }
 
 // ── parsing and validation
@@ -247,6 +263,7 @@ check('start: capitals hold 6 soldiers behind a level 1 fort, every ruler has 5 
   E.applyTalk(s, {});
   const op = E.buildOrdersPrompt(s, 0);
   check('orders prompt lists reachable territories and the JSON shape', /can reach/.test(op.user) && /"moves"/.test(op.user));
+  check('prompts show the standings as if the game ended now', /STANDINGS IF THE GAME ENDED NOW: 1\. /.test(op.user) && /rounds left/.test(op.user) && /ALWAYS exactly one winner/.test(op.system) && !/NOBODY/.test(op.system + op.user));
 }
 
 // ── whole games
@@ -258,12 +275,12 @@ check('start: capitals hold 6 soldiers behind a level 1 fort, every ruler has 5 
     const s = playBots(seed, n);
     if (!s.winner || s.round - 1 > s.maxRounds) { ok = false; msg = `seed ${seed}: no result by round ${s.round}`; break; }
     const w = s.players[s.winner.pid];
-    if (w && !(w.glory > 0 || s.winner.reason === 'last')) { ok = false; msg = `seed ${seed}: ${w.name} won without fighting`; break; }
+    if (!w || !w.alive) { ok = false; msg = `seed ${seed}: no living winner (${JSON.stringify(s.winner)})`; break; }
     elims += s.players.filter(p => !p.alive).length;
     for (const p of s.players) { docs.add(E.doctrineOf(s, p.id).key); forged += p.weapons; forts += p.spent.forts; }
     betrayals += s.players.reduce((a, p) => a + p.stats.betrayals, 0);
   }
-  check('50 bot games (2 to 6 rulers) all end on time, and every winner won by force', ok, msg);
+  check('50 bot games (2 to 6 rulers) all end on time with exactly one living winner', ok, msg);
   check('bot games have drama: eliminations and betrayals happen', elims > 20 && betrayals > 10, `elims ${elims}, betrayals ${betrayals}`);
   check('bot games have an economy: every doctrine of spending shows up', docs.size >= 4 && forged > 20 && forts > 20, `doctrines ${[...docs]}, forged ${forged}, forts ${forts}`);
 }

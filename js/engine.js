@@ -6,7 +6,8 @@
  * (up to three moves). Everything resolves at once. In a battle each side's POWER is soldiers × strength
  * (2, +weapons level when attacking, +fort level when defending); the stronger side wins and loses soldiers
  * worth the loser's power. Only force scores: GLORY comes from taking land from other rulers (+1) and
- * storming their capitals (+5, plus their whole empire and treasury). If nobody fights, nobody wins.
+ * storming their capitals (+5, plus their whole empire and treasury). There is always exactly one winner:
+ * first to the glory goal, the last ruler standing, or the leader after the final round (glory, then land, army, gold).
  */
 (function (root, factory) {
   const E = factory();
@@ -351,7 +352,7 @@
   function troopTotals(s) { const c = s.players.map(() => 0); s.own.forEach((o, i) => { if (o >= 0) c[o] += s.troops[i]; }); return c; }
   function isAdjacent(s, a, b) { return T(s, a).adj.includes(b); }
   // gold a territory pays its owner each round: capitals and mines 3, other land 1, neutral land nothing
-  function incomeOfTerr(s, t) { return s.own[t] < 0 ? 0 : (T(s, t).rich || T(s, t).capitalOf >= 0) ? RICH_INCOME : LAND_INCOME; }
+  function incomeOfTerr(s, t) { return s.own[t] < 0 ? 0 : (T(s, t).rich || T(s, t).capitalOf >= 0 || T(s, t).formerCapital) ? RICH_INCOME : LAND_INCOME; }
   function incomeOf(s, pid) { let g = 0; for (let t = 0; t < s.own.length; t++) if (s.own[t] === pid) g += incomeOfTerr(s, t); return g; }
   function attackStrength(s, pid) { return BASE_STRENGTH + (pid >= 0 ? s.players[pid].weapons : 0); }
   function defenseStrength(s, t) { return BASE_STRENGTH + (s.fort[t] || 0); }
@@ -360,10 +361,30 @@
   function soldiersToTake(s, t, str, troops) { return Math.floor(defensePower(s, t, troops) / str) + 1; }
   function fortCount(s, pid) { let n = 0; for (let t = 0; t < s.own.length; t++) if (s.own[t] === pid) n += s.fort[t]; return n; }
   function gloryOf(s) { return s.players.map(p => p.glory); }
+  // The order the game would finish in right now: the living first, then glory, land, soldiers and gold.
+  // (Eliminated rulers rank by how long they lasted.) The top of this list wins when time runs out.
+  const TIEBREAKS = [['glory', 'glory'], ['land', 'territories'], ['soldiers', 'soldiers'], ['gold', 'gold']];
+  function standingOf(s, pid) { const p = s.players[pid]; return { glory: p.glory, land: landCounts(s)[pid], soldiers: troopTotals(s)[pid], gold: p.gold }; }
   function rankings(s) {
-    const lc = landCounts(s), tt = troopTotals(s), gl = gloryOf(s);
+    const lc = landCounts(s), tt = troopTotals(s), gl = gloryOf(s), gd = s.players.map(p => p.gold);
     return s.players.map(p => p.id).sort((a, b) =>
-      (s.players[b].alive - s.players[a].alive) || (gl[b] - gl[a]) || (lc[b] - lc[a]) || (tt[b] - tt[a]) || ((s.players[b].out ? s.players[b].out.round : 99) - (s.players[a].out ? s.players[a].out.round : 99)) || a - b);
+      (s.players[b].alive - s.players[a].alive) || (gl[b] - gl[a]) || (lc[b] - lc[a]) || (tt[b] - tt[a]) || (gd[b] - gd[a]) || ((s.players[b].out ? s.players[b].out.round : 99) - (s.players[a].out ? s.players[a].out.round : 99)) || a - b);
+  }
+  // Why the current leader is ahead of the runner-up: { leader, second, key, a, b } where key is the deciding tiebreak.
+  function leadOf(s) {
+    const r = rankings(s).filter(id => s.players[id].alive);
+    if (r.length < 2) return { leader: r[0], second: -1, key: 'last' };
+    const A = standingOf(s, r[0]), B = standingOf(s, r[1]);
+    const k = TIEBREAKS.find(([key]) => A[key] !== B[key]);
+    return { leader: r[0], second: r[1], key: k ? k[0] : 'seat', a: k ? A[k[0]] : 0, b: k ? B[k[0]] : 0, glory: A.glory };
+  }
+  function leadText(s) {
+    const L = leadOf(s);
+    if (L.key === 'last') return 'last ruler standing';
+    const unit = (TIEBREAKS.find(([k]) => k === L.key) || [, ''])[1];
+    if (L.key === 'glory') return `most glory, ${L.a} to ${L.b}`;
+    if (L.key === 'seat') return `tied on everything with ${s.players[L.second].name}, ahead by seat order`;
+    return `${L.glory ? `tied on ${L.glory} glory` : 'nobody has glory'}, ahead on ${unit}, ${L.a} to ${L.b}`;
   }
   function neighborsOf(s, p) {
     const set = new Set();
@@ -436,7 +457,7 @@
     return ev;
   }
 
-  function snapshot(s) { return { own: s.own.slice(), troops: s.troops.slice(), fort: s.fort.slice(), allied: s.allied.map(r => r.slice()), alive: s.players.map(p => p.alive) }; }
+  function snapshot(s) { return { own: s.own.slice(), troops: s.troops.slice(), fort: s.fort.slice(), allied: s.allied.map(r => r.slice()), alive: s.players.map(p => p.alive), caps: s.players.map(p => p.capital) }; }
   // per-ruler numbers after a round, for the charts and the analyst
   function econSnapshot(s) {
     const tt = troopTotals(s);
@@ -599,8 +620,21 @@
       ev.push({ type: 'battle', tid: t, defender: def, forces: forces.map(f => ({ pid: f.pid, troops: f.troops, str: f.str, pow: f.pow, def: f.def })), fort, winner, left, captured, capital, glory });
     }
 
-    // capitals that fell: the conqueror absorbs the empire
-    const elim = s.players.filter(p => p.alive && s.own[p.capital] !== p.id).map(p => p.id);
+    // capitals that fell. A ruler that stormed another capital in the same round moves its court there and fights on;
+    // everyone else is out, and the conqueror absorbs the empire.
+    const fallen = s.players.filter(p => p.alive && s.own[p.capital] !== p.id).map(p => p.id);
+    const stormed = ev.filter(e => e.type === 'battle' && e.capital && e.captured && e.winner >= 0 && s.own[e.tid] === e.winner);
+    const elim = [], courts = [];
+    for (const v of fallen) {
+      const won = stormed.filter(e => e.winner === v).sort((a, b) => s.troops[b.tid] - s.troops[a.tid])[0];
+      if (won) courts.push([v, s.players[v].capital, won.tid]); else elim.push(v);
+    }
+    for (const [, old] of courts) { T(s, old).capitalOf = -1; T(s, old).formerCapital = true; }
+    for (const [v, old, to] of courts) {
+      T(s, to).capitalOf = v; T(s, to).formerCapital = true;
+      s.players[v].capital = to;
+      ev.push({ type: 'relocated', pid: v, from: old, to, lostTo: s.own[old] });
+    }
     for (const v of elim) {
       const by = s.own[s.players[v].capital];
       const heir = by >= 0 && !elim.includes(by) ? by : -1;
@@ -632,19 +666,15 @@
     return ev;
   }
 
-  // Only force wins: be the last ruler standing, reach the glory goal ahead of everyone, or hold the most glory
-  // when time runs out. If nobody ever beat anybody, nobody wins.
+  // There is always exactly one winner: the last ruler standing, the first to the glory goal ahead of everyone,
+  // or, when time runs out, the leader of the standings (glory, then land, soldiers and gold).
   function checkVictory(s) {
     const alive = s.players.filter(p => p.alive);
-    if (alive.length === 1) return { pid: alive[0].id, reason: 'last' };
-    if (alive.length === 0) return { pid: -1, reason: 'none' };
+    if (alive.length <= 1) return { pid: alive.length ? alive[0].id : rankings(s)[0], reason: 'last' };
     // glory goal: reach it AND have strictly more glory than anyone else (a tie at the goal plays on)
     const top = alive.slice().sort((a, b) => b.glory - a.glory);
     if (top[0].glory >= s.gloryGoal && top[0].glory > top[1].glory) return { pid: top[0].id, reason: 'glory' };
-    if (s.round > s.maxRounds) {
-      if (top[0].glory === 0) return { pid: -1, reason: 'stalemate' };
-      return { pid: rankings(s)[0], reason: 'time' };
-    }
+    if (s.round > s.maxRounds) return { pid: rankings(s)[0], reason: 'time', how: leadText(s) };
     return null;
   }
 
@@ -670,7 +700,8 @@
       case 'eliminated': return e.heir >= 0 ? `${P(e.pid)} lost its capital and is OUT. ${P(e.heir)} absorbs ${e.tids.length} territories${e.loot ? ` and loots ${e.loot} gold` : ''}.` : `${P(e.pid)} lost its capital and is OUT. Its lands fall to rebels.`;
       case 'spend': return `${P(e.pid)} spent ${e.cost} gold: ${spendText(s, e)}.`;
       case 'twoFaced': return `${P(e.pid)} privately messaged ${P(e.victim)} this round, then attacked them.`;
-      case 'victory': return e.pid < 0 ? (e.reason === 'stalemate' ? `Stalemate: nobody took anything by force, so nobody wins.` : 'Nobody wins.') : `${P(e.pid)} wins (${victoryText(s, e)}).`;
+      case 'victory': return `${P(e.pid)} wins (${victoryText(s, e)}).`;
+      case 'relocated': return `${P(e.pid)} lost its capital ${tname(s, e.from)} but stormed ${tname(s, e.to)} the same round: its court moves there and it fights on.`;
       default: return '';
     }
   }
@@ -710,7 +741,7 @@
     const p = s.players[w.pid];
     if (w.reason === 'last') return 'last ruler standing';
     if (w.reason === 'glory') return `reached ${p.glory} glory, the goal was ${s.gloryGoal}`;
-    if (w.reason === 'time') return `most glory after round ${s.maxRounds}: ${p.glory}`;
+    if (w.reason === 'time') return `leader after round ${s.maxRounds}: ${w.how || p.glory + ' glory'}`;
     return w.reason;
   }
 
@@ -725,11 +756,11 @@
       `- SPENDING (resolved before any troops move): SOLDIERS cost ${SOLDIER_COST} gold each and appear in a territory you own (up to ${MAX_BUILDS} territories per round); they can march the same round. A FORT level costs ${FORT_COST} gold on one territory you own (max level ${MAX_LEVEL}, +1 level per territory per round); forts stay with the territory, even when it is captured. WEAPONS level N costs ${forgeCost(1)}×N gold (${forgeCost(1)}, ${forgeCost(2)}, ${forgeCost(3)}; max ${MAX_LEVEL}) and arms every soldier you own, now and later. Spending is applied in that order (weapons, forts, soldiers) until the gold runs out.`,
       `- MOVES: up to ${MAX_MOVES}. A move sends soldiers from a territory you own to an ADJACENT territory. Into your own land = reinforce. Into anyone else's land = attack. Territories can be left empty.`,
       `- BATTLES: every soldier has strength ${BASE_STRENGTH}. Attacking soldiers add their ruler's weapons level. Defending soldiers add the fort level of the territory they defend (weapons do not help on defense; forts do not help on attack). POWER = soldiers × strength. All forces arriving at a territory fight: the most powerful side wins and loses soldiers worth the runner-up's power (survivors = (its power − runner-up power) ÷ its strength, rounded up). A tie means the defender keeps the land with nobody left. If two rulers attack each other across the same border, they clash on that border first, both as attackers. Example: 10 attackers with weapons 1 (power 30) hit 6 defenders behind a level 2 fort (power 24): the attacker wins with 2 survivors.`,
-      `- Capture an enemy CAPITAL and you absorb their whole empire and their unspent gold. Lose your own capital and you are eliminated. Every capital starts with a level 1 fort.`,
+      `- Capture an enemy CAPITAL and you absorb their whole empire and their unspent gold. Lose your own capital and you are eliminated, unless you stormed another capital that same round: then your court moves there and you fight on. Every capital starts with a level 1 fort.`,
       `- Alliances form when two rulers offer an alliance to each other (same round, or answering last round's offer). Attacking an ally is allowed but breaks the alliance and is announced to everyone as a BETRAYAL.`,
       `- GLORY is the only score, and only force earns it. Capture a territory from another ruler: +${CAPTURE_GLORY} glory (once per territory). Beat back another ruler's attack of ${HOLD_MIN}+ soldiers on your land: +${HOLD_GLORY} glory (so attacking a strong defense feeds your enemy). Storm a rival's capital: +${CAPITAL_GLORY} glory. Claiming neutral land earns NO glory; it only pays gold. Land, gold and soldiers do not win games by themselves.`,
       `- STRATEGY: there is no single best plan. Expanding fast buys a big economy but leaves land thinly held. Forts make defense cheap but cannot move. Weapons multiply every attack but do nothing on defense. Banking gold hides a surprise army. Watch what your rivals buy.`,
-      `- You WIN by reaching ${s.gloryGoal} glory with more than any rival, or by being the last ruler standing. After round ${s.maxRounds}, the ruler with the most glory wins (ties: most land). If nobody has any glory by then, NOBODY wins. Alliances never share a victory: there is exactly one winner, so sooner or later you must attack someone.`,
+      `- You WIN by reaching ${s.gloryGoal} glory with more than any rival, or by being the last ruler standing. Otherwise the game ENDS after round ${s.maxRounds} and the leader wins: most glory, then most territories, then most soldiers, then most gold. There is ALWAYS exactly one winner and alliances never share it. Every round you are told the standings as if the game ended now: plan around the rounds left and what it takes to finish first.`,
     ].join('\n');
   }
   function systemPrompt(s, pid) {
@@ -757,7 +788,7 @@
       const o = s.own[t.id];
       const tags = [];
       if (t.capitalOf >= 0 && o === t.capitalOf) tags.push('CAPITAL');
-      else if (t.capitalOf >= 0) tags.push('former capital, pays 3');
+      else if (t.capitalOf >= 0 || t.formerCapital) tags.push('former capital, pays 3');
       if (t.rich) tags.push('★gold mine');
       const adj = t.adj.map(a => `T${a + 1}(${s.own[a] < 0 ? 'neutral' : 'P' + (s.own[a] + 1)}:${s.troops[a]}${s.fort[a] ? ',f' + s.fort[a] : ''})`).join(' ');
       lines.push(`T${t.id + 1} ${t.name}${tags.length ? ' [' + tags.join(', ') + ']' : ''}: ${o < 0 ? 'neutral' : 'P' + (o + 1) + (o === pid ? ' (you)' : '')}, ${s.troops[t.id]} soldiers, fort ${s.fort[t.id]} → defense power ${defensePower(s, t.id)} | ${adj}`);
@@ -781,8 +812,14 @@
     const rivals = s.players.filter(q => q.alive && q.id !== pid);
     const best = rivals.reduce((m, q) => Math.max(m, q.glory), 0);
     const left = s.maxRounds - s.round + 1;
-    let line = `GLORY: you have ${me.glory}, the goal is ${s.gloryGoal}, the best rival has ${best}. ${left === 1 ? 'This is the LAST round.' : `${left} rounds left including this one.`}`;
-    if (left <= 4 && me.glory <= best) line += best === 0 ? ' Nobody has any glory yet: if that holds, NOBODY wins. Only attacking another ruler changes it.' : ' You are not ahead: you lose unless you take land from a rival.';
+    const order = rankings(s).filter(id => s.players[id].alive);
+    const rank = order.indexOf(pid) + 1;
+    const L = leadOf(s);
+    const table = order.map((id, i) => { const x = standingOf(s, id); return `${i + 1}. ${id === pid ? 'YOU' : `P${id + 1} ${s.players[id].name}`} (glory ${x.glory}, ${x.land} land, ${x.soldiers} soldiers, ${x.gold} gold)`; }).join('; ');
+    let line = `${left === 1 ? 'This is the LAST round: after it the leader wins.' : `${left} rounds left including this one.`} Glory goal ${s.gloryGoal} (you have ${me.glory}, the best rival ${best}).\nSTANDINGS IF THE GAME ENDED NOW: ${table}.`;
+    if (rank === 0) return line;
+    if (rank === 1) line += ` You would win right now (${leadText(s)}). Expect the others to come for you.`;
+    else line += ` You are ${rank === 2 ? '2nd' : rank === 3 ? '3rd' : rank + 'th'}: if it ended now, P${L.leader + 1} ${s.players[L.leader].name} would win and you would lose.${left <= 3 ? ' Time is short: you must gain glory (take land or capitals) to pass the leader.' : ''}`;
     return line;
   }
   function buildTalkPrompt(s, pid) {
@@ -1047,12 +1084,13 @@
       if (v < border[q].weakVal) { border[q].weakVal = v; border[q].weakest = n; }
     }
     const alive = s.players.filter(p => p.alive);
-    const leader = alive.slice().sort((a, b) => lc[b.id] - lc[a.id] || tt[b.id] - tt[a.id])[0];
+    // the leader is whoever would win if the game ended now: everyone else gangs up on it
+    const leader = s.players[rankings(s)[0]];
     const neutralNear = mine.some(t => T(s, t).adj.some(n => s.own[n] < 0));
-    // only glory wins: once the game is under way, a ruler that isn't ahead on glory has to go and take some
+    // once the game is under way, a ruler that would not win if it ended now has to go and take glory
     const late = s.round / s.maxRounds;
     const rivalGlory = alive.filter(p => p.id !== pid).reduce((m, p) => Math.max(m, p.glory), 0);
-    const hungry = (late >= 0.3 && me.glory <= rivalGlory) || (s.round >= 4 && me.glory === 0);
+    const hungry = (late >= 0.3 && (leader.id !== pid || me.glory <= rivalGlory)) || (s.round >= 4 && me.glory === 0);
     return { lc, tt, me, mine, N, nb, border, leader: leader.id, leaderShare: lc[leader.id] / N, neutralNear, late, hungry };
   }
   function lastRoundFacts(s, pid) {
@@ -1361,12 +1399,12 @@
     const lc = landCounts(s), tt = troopTotals(s);
     lines.push('', 'FINAL STANDINGS');
     rankings(s).forEach((id, i) => lines.push(`${i + 1}. ${P(id)}: ${s.players[id].glory} glory, ${lc[id]} territories, ${tt[id]} troops${s.players[id].alive ? '' : ', eliminated'}`));
-    if (s.winner) lines.push(s.winner.pid >= 0 ? `Winner: ${P(s.winner.pid)} (${victoryText(s, s.winner)}).` : 'No winner: nobody took any land from another ruler, so the game ended in a stalemate.');
+    if (s.winner) lines.push(`Winner: ${P(s.winner.pid)} (${victoryText(s, s.winner)}).`);
     const ids = s.players.map(p => `"P${p.id + 1}"`).join(', ');
     lines.push('',
       'Write the post-game analysis. Respond with JSON exactly like:',
       '{"headline": "a punchy title for this game, max 10 words",',
-      ' "summary": "3-4 sentences: how the game unfolded and why the winner won (or why nobody did)",',
+      ' "summary": "3-4 sentences: how the game unfolded and why the winner won",',
       ' "players": [{"player": "P1", "style": "2-4 word label for how it played (diplomacy and spending)", "strategy": "2-3 sentences on what it tried to do and how that changed", "best": "its best move, citing the round", "worst": "its biggest mistake, citing the round", "honesty": "one sentence: did its words match its actions?", "grade": "A to F, with + or - allowed"}],',
       ' "moments": [{"round": 3, "title": "short title", "text": "1-2 sentences on the move and why it mattered"}],',
       ' "quotes": [{"player": "P2", "round": 4, "quote": "exact words from the record", "context": "one sentence: why it is telling, e.g. what they did next"}],',
@@ -1524,7 +1562,7 @@
   return {
     MAX_MOVES, MAX_BUILDS, BASE_STRENGTH, MAX_LEVEL, SOLDIER_COST, FORT_COST, forgeCost, RICH_INCOME, LAND_INCOME, START_GOLD, DOCTRINES, CAPTURE_GLORY, CAPITAL_GLORY, HOLD_GLORY, HOLD_MIN, gloryGoalFor, COLORS, PERSONAS, BOT_NAMES, BOT_PERSONAS,
     makeRng, hashStr, generateMap, createGame, beginRound, applyTalk, applyOrders, checkVictory,
-    territoriesOf, landCounts, troopTotals, gloryOf, rankings, victoryText, neighborsOf, incomeOf, incomeOfTerr, attackStrength, defenseStrength, defensePower, soldiersToTake, fortCount, doctrineOf, spendText, isAdjacent, bfsDist,
+    territoriesOf, landCounts, troopTotals, gloryOf, rankings, victoryText, neighborsOf, leadOf, leadText, standingOf, incomeOf, incomeOfTerr, attackStrength, defenseStrength, defensePower, soldiersToTake, fortCount, doctrineOf, spendText, isAdjacent, bfsDist,
     describe, rulesText, buildTalkPrompt, buildOrdersPrompt, parseJSONLoose, validateTalk, validateOrders,
     resolvePlayer, resolveTerr, mockTalk, mockOrders, buildAnalysisPrompt, parseAnalysis, keyMoments, relations,
   };

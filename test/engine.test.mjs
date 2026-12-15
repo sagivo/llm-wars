@@ -16,7 +16,7 @@ function playBots(seed, n, opts) {
     E.beginRound(s);
     const talks = {}; for (const p of s.players) if (p.alive) talks[p.id] = E.validateTalk(s, p.id, E.mockTalk(s, p.id));
     E.applyTalk(s, talks);
-    const orders = {}; for (const p of s.players) if (p.alive) orders[p.id] = E.mockOrders(s, p.id).moves;
+    const orders = {}; for (const p of s.players) if (p.alive) orders[p.id] = E.mockOrders(s, p.id);
     E.applyOrders(s, orders);
     if (s.round > 100) break;
   }
@@ -25,7 +25,7 @@ function playBots(seed, n, opts) {
 // a blank board for hand-built scenarios: everything neutral with 0 troops
 function board(seed, n) {
   const s = E.createGame({ seed: seed || 5, players: bots(n || 3) });
-  s.own.fill(-1); s.troops.fill(0);
+  s.own.fill(-1); s.troops.fill(0); s.fort.fill(0);
   s.map.terr.forEach(t => { t.capitalOf = -1; t.rich = false; });
   s.players.forEach(p => { p.capital = -1; });
   return s;
@@ -68,18 +68,31 @@ check('maps: right size, symmetric adjacency, connected, distinct capitals (200 
 
 const s0 = E.createGame({ seed: 9, players: bots(4) });
 check('start: each ruler holds only its capital with 6 troops', s0.players.every(p => E.territoriesOf(s0, p.id).length === 1 && s0.troops[p.capital] === 6));
-check('start: nobody has glory and the goal grows with the table (4 rulers: 8)', s0.players.every(p => p.glory === 0) && s0.gloryGoal === 8 && E.createGame({ seed: 9, players: bots(2) }).gloryGoal === 6);
+check('start: nobody has glory and the goal grows with the table (4 rulers: 10)', s0.players.every(p => p.glory === 0) && s0.gloryGoal === 10 && E.createGame({ seed: 9, players: bots(2) }).gloryGoal === 6);
 
-// ── growth
+check('start: capitals hold 6 soldiers behind a level 1 fort, every ruler has 5 gold and no weapons', s0.players.every(p => s0.fort[p.capital] === 1 && p.gold === E.START_GOLD && p.weapons === 0));
+
+// ── economy
 {
   const s = E.createGame({ seed: 9, players: bots(4) });
   s.round = 2;
-  const t = s.map.terr.find(x => x.rich && s.own[x.id] < 0).id;
-  s.own[t] = 0; s.troops[t] = 1;
-  const cap = s.players[0].capital, before = s.troops[cap];
-  const neutral = s.map.terr.find(x => s.own[x.id] < 0).id, nb = s.troops[neutral];
-  E.beginRound(s);
-  check('growth: capital +3, rich +2, neutral +0', s.troops[cap] === before + 3 && s.troops[t] === 3 && s.troops[neutral] === nb);
+  const mine = s.map.terr.find(x => x.rich && s.own[x.id] < 0).id;
+  const plain = s.map.terr.find(x => !x.rich && x.capitalOf < 0 && s.own[x.id] < 0).id;
+  s.own[mine] = 0; s.own[plain] = 0;
+  const g0 = s.players[0].gold, t0 = s.troops.slice();
+  const ev = E.beginRound(s);
+  check('income: capital 3 + gold mine 3 + plain land 1, and soldiers never grow by themselves', s.players[0].gold === g0 + 7 && ev[0].type === 'income' && JSON.stringify(s.troops) === JSON.stringify(t0));
+}
+{
+  const s = E.createGame({ seed: 9, players: bots(2) });
+  const p = s.players[0], cap = p.capital, nb = s.map.terr[cap].adj[0];
+  p.gold = 20;
+  const ev = E.applyOrders(s, { 0: { forge: true, fortify: [cap], recruit: [{ at: cap, n: 50 }], moves: [{ from: cap, to: nb, troops: 1 }] } });
+  const sp = ev.find(e => e.type === 'spend');
+  check('spending: weapons first, then forts, then as many soldiers as the gold buys', p.weapons === 1 && s.fort[cap] === 2 && sp.recruits[0][1] === 20 - E.forgeCost(1) - E.FORT_COST && p.gold === 0 && p.spent.weapons === 5 && p.spent.forts === 4);
+  p.gold = 100; p.weapons = 3;
+  const v = E.validateOrders(s, 0, { forge: true, fortify: ['T' + (cap + 1), 'T' + (s.players[1].capital + 1)], recruit: [{ at: 'T' + (cap + 1), soldiers: 7 }], moves: [{ from: 'T' + (cap + 1), to: 'T' + (nb + 1), troops: 99 }] });
+  check('orders: maxed weapons and foreign forts are refused, recruits can march the same round', !v.forge && v.fortify.length === 1 && v.recruit[0].n === 7 && v.moves[0].troops === s.troops[cap] + 7 && v.warnings.length === 2);
 }
 
 // ── combat
@@ -88,7 +101,7 @@ check('start: nobody has glory and the goal grows with the table (4 rulers: 8)',
   s.own[a] = 0; s.troops[a] = 10; s.own[b] = 1; s.troops[b] = 4;
   const ev = E.applyOrders(s, { 0: [{ from: a, to: b, troops: 7 }] });
   const bt = ev.find(e => e.type === 'battle');
-  check('battle: biggest army wins and loses the runner-up\'s count', s.own[b] === 0 && s.troops[b] === 3 && s.troops[a] === 3 && bt.captured);
+  check('battle: power is soldiers × 2; the winner loses soldiers worth the loser\'s power (7×2 vs 4×2 leaves 3)', s.own[b] === 0 && s.troops[b] === 3 && s.troops[a] === 3 && bt.captured && bt.forces[0].pow === 14);
 }
 {
   const s = board(); const [a, b] = chain(s);
@@ -98,9 +111,12 @@ check('start: nobody has glory and the goal grows with the table (4 rulers: 8)',
 }
 {
   const s = board(); const [a, b] = chain(s);
-  s.own[a] = 0; s.troops[a] = 8; moveCap(s, 1, b); s.troops[b] = 4;
-  E.applyOrders(s, { 0: [{ from: a, to: b, troops: 7 }] });
-  check('battle: capitals defend with +3 (7 vs 4+3 holds)', s.own[b] === 1 && s.troops[b] === 0);
+  s.own[a] = 0; s.troops[a] = 8; s.own[b] = 1; s.troops[b] = 4; s.fort[b] = 2;
+  const ev = E.applyOrders(s, { 0: [{ from: a, to: b, troops: 8 }] });
+  check('battle: a level 2 fort makes defenders fight at 4 (8×2=16 vs 4×4=16 holds)', s.own[b] === 1 && s.troops[b] === 0 && ev.find(e => e.type === 'battle').glory === E.HOLD_GLORY && s.players[1].glory === E.HOLD_GLORY);
+  s.troops[a] = 6; s.troops[b] = 4; s.players[0].weapons = 2;
+  E.applyOrders(s, { 0: [{ from: a, to: b, troops: 6 }] });
+  check('battle: weapons level 2 makes attackers fight at 4 (6×4=24 vs 4×4=16 leaves 2)', s.own[b] === 0 && s.troops[b] === 2 && s.fort[b] === 2);
 }
 {
   const s = board(); const [a, b, c] = chain(s);
@@ -235,7 +251,8 @@ check('start: nobody has glory and the goal grows with the table (4 rulers: 8)',
 
 // ── whole games
 {
-  let ok = true, msg = '', elims = 0, betrayals = 0;
+  let ok = true, msg = '', elims = 0, betrayals = 0, forged = 0, forts = 0;
+  const docs = new Set();
   for (let seed = 1; seed <= 50; seed++) {
     const n = 2 + (seed % 5);
     const s = playBots(seed, n);
@@ -243,10 +260,12 @@ check('start: nobody has glory and the goal grows with the table (4 rulers: 8)',
     const w = s.players[s.winner.pid];
     if (w && !(w.glory > 0 || s.winner.reason === 'last')) { ok = false; msg = `seed ${seed}: ${w.name} won without fighting`; break; }
     elims += s.players.filter(p => !p.alive).length;
+    for (const p of s.players) { docs.add(E.doctrineOf(s, p.id).key); forged += p.weapons; forts += p.spent.forts; }
     betrayals += s.players.reduce((a, p) => a + p.stats.betrayals, 0);
   }
   check('50 bot games (2 to 6 rulers) all end on time, and every winner won by force', ok, msg);
   check('bot games have drama: eliminations and betrayals happen', elims > 20 && betrayals > 10, `elims ${elims}, betrayals ${betrayals}`);
+  check('bot games have an economy: every doctrine of spending shows up', docs.size >= 4 && forged > 20 && forts > 20, `doctrines ${[...docs]}, forged ${forged}, forts ${forts}`);
 }
 {
   const a = playBots(77, 5), b = playBots(77, 5);
@@ -262,7 +281,7 @@ check('start: nobody has glory and the goal grows with the table (4 rulers: 8)',
     const talks = {}; for (const p of s.players) if (p.alive) talks[p.id] = E.validateTalk(s, p.id, E.mockTalk(s, p.id));
     E.applyTalk(s, talks);
     const orders = {}, notes = {};
-    for (const p of s.players) if (p.alive) { const o = E.mockOrders(s, p.id); orders[p.id] = o.moves; notes[p.id] = { thought: p.id === 0 ? 'Secret reasoning ' + s.round : o.thought }; }
+    for (const p of s.players) if (p.alive) { const o = E.mockOrders(s, p.id); orders[p.id] = o; notes[p.id] = { thought: p.id === 0 ? 'Secret reasoning ' + s.round : o.thought }; }
     if (!firstThought) firstThought = notes[0].thought;
     E.applyOrders(s, orders, notes);
   }

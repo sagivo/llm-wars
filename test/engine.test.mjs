@@ -68,7 +68,7 @@ check('maps: right size, symmetric adjacency, connected, distinct capitals (200 
 
 const s0 = E.createGame({ seed: 9, players: bots(4) });
 check('start: each ruler holds only its capital with 6 troops', s0.players.every(p => E.territoriesOf(s0, p.id).length === 1 && s0.troops[p.capital] === 6));
-check('start: win line is half the island', s0.winCount === Math.ceil(s0.map.terr.length * 0.5));
+check('start: nobody has glory and the goal grows with the table (4 rulers: 8)', s0.players.every(p => p.glory === 0) && s0.gloryGoal === 8 && E.createGame({ seed: 9, players: bots(2) }).gloryGoal === 6);
 
 // ── growth
 {
@@ -130,6 +130,21 @@ check('start: win line is half the island', s0.winCount === Math.ceil(s0.map.ter
   const ev = E.applyOrders(s, { 0: [{ from: a, to: b, troops: 12 }] });
   const el = ev.find(e => e.type === 'eliminated');
   check('taking a capital eliminates the ruler and hands over its empire', el && el.pid === 1 && el.heir === 0 && !s.players[1].alive && s.own[far] === 0 && s.troops[far] === 3);
+  check('glory: storming a capital is worth ' + E.CAPITAL_GLORY, s.players[0].glory === E.CAPITAL_GLORY && ev.find(e => e.type === 'battle').glory === E.CAPITAL_GLORY);
+}
+
+// ── glory: only force scores
+{
+  const s = board(); const [a, b, c] = chain(s);
+  s.own[a] = 0; s.troops[a] = 9; s.own[b] = -1; s.troops[b] = 2;
+  E.applyOrders(s, { 0: [{ from: a, to: b, troops: 9 }] });
+  check('glory: claiming neutral land earns none', s.own[b] === 0 && s.players[0].glory === 0);
+  s.own[c] = 1; s.troops[c] = 1; s.troops[b] = 6;
+  E.applyOrders(s, { 0: [{ from: b, to: c, troops: 6 }] });
+  check('glory: taking land from a ruler earns ' + E.CAPTURE_GLORY, s.own[c] === 0 && s.players[0].glory === E.CAPTURE_GLORY);
+  s.own[c] = 1; s.troops[c] = 0; s.troops[b] = 5; s.players[1].glory = 0;
+  E.applyOrders(s, { 0: [{ from: b, to: c, troops: 5 }] });
+  check('glory: each territory pays a ruler only once (no farming swaps)', s.own[c] === 0 && s.players[0].glory === E.CAPTURE_GLORY);
 }
 
 // ── diplomacy
@@ -169,14 +184,24 @@ check('start: win line is half the island', s0.winCount === Math.ceil(s0.map.ter
 
 // ── victory
 {
-  const s = E.createGame({ seed: 8, players: bots(2), territories: 10 });
-  s.own = s.own.map((_, i) => (i < 5 ? 0 : 1));
-  s.players[0].capital = 0; s.map.terr.forEach(t => { t.capitalOf = -1; }); s.map.terr[0].capitalOf = 0;
-  s.players[1].capital = 9; s.map.terr[9].capitalOf = 1;
-  check('victory: a tie on the win line does not end the game', E.checkVictory(s) === null);
-  s.own[5] = 0;
+  const s = E.createGame({ seed: 8, players: bots(3), territories: 12 });
+  s.own = s.own.map((_, i) => (i < 9 ? 0 : 1));
+  check('victory: holding most of the island wins nothing by itself', E.checkVictory(s) === null);
+  s.players[0].glory = s.players[1].glory = s.gloryGoal;
+  check('victory: a tie at the glory goal does not end the game', E.checkVictory(s) === null);
+  s.players[1].glory++;
   const w = E.checkVictory(s);
-  check('victory: holding half and leading wins', w && w.pid === 0 && w.reason === 'dominion');
+  check('victory: reaching the glory goal ahead of everyone wins', w && w.pid === 1 && w.reason === 'glory');
+}
+{
+  const s = E.createGame({ seed: 8, players: bots(3), territories: 12 });
+  s.round = s.maxRounds + 1;
+  s.own = s.own.map((_, i) => (i < 9 ? 0 : 1));
+  const w0 = E.checkVictory(s);
+  check('victory: if nobody fought by the last round, nobody wins', w0 && w0.pid === -1 && w0.reason === 'stalemate' && /nobody wins/.test(E.describe(s, Object.assign({ type: 'victory' }, w0))));
+  s.players[2].glory = 1;
+  const w = E.checkVictory(s);
+  check('victory: after the last round the most glory wins, not the most land', w && w.pid === 2 && w.reason === 'time');
 }
 
 // ── parsing and validation
@@ -214,11 +239,13 @@ check('start: win line is half the island', s0.winCount === Math.ceil(s0.map.ter
   for (let seed = 1; seed <= 50; seed++) {
     const n = 2 + (seed % 5);
     const s = playBots(seed, n);
-    if (!s.winner || s.round - 1 > s.maxRounds) { ok = false; msg = `seed ${seed}: no winner by round ${s.round}`; break; }
+    if (!s.winner || s.round - 1 > s.maxRounds) { ok = false; msg = `seed ${seed}: no result by round ${s.round}`; break; }
+    const w = s.players[s.winner.pid];
+    if (w && !(w.glory > 0 || s.winner.reason === 'last')) { ok = false; msg = `seed ${seed}: ${w.name} won without fighting`; break; }
     elims += s.players.filter(p => !p.alive).length;
     betrayals += s.players.reduce((a, p) => a + p.stats.betrayals, 0);
   }
-  check('50 bot games (2 to 6 rulers) all end with a winner on time', ok, msg);
+  check('50 bot games (2 to 6 rulers) all end on time, and every winner won by force', ok, msg);
   check('bot games have drama: eliminations and betrayals happen', elims > 20 && betrayals > 10, `elims ${elims}, betrayals ${betrayals}`);
 }
 {

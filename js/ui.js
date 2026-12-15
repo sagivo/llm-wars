@@ -1778,8 +1778,44 @@
     startMatch(demoSetup(), { background: true, speed: 2 });
   }
 
+  // ─────────── map styles ───────────
+  // ?theme=parchment in the URL wins (handy for sharing a look), then the last style you picked
+  function initialTheme() {
+    const q = new URLSearchParams(location.search).get('theme');
+    if (q && MapThemes.has(q)) return q;
+    const saved = LLM.store.get('theme', null);
+    return saved && MapThemes.has(saved) ? saved : MapThemes.DEFAULT;
+  }
+  function syncLegend() { if (App.mv) $$('#legend img[data-k]').forEach(im => { im.src = App.mv.legendIcon(im.dataset.k, 18); }); }
+  function setMapTheme(id) { App.mv.setTheme(id); LLM.store.set('theme', id); syncLegend(); }
+  function showThemes() {
+    const back = modal(`<h2>Map style</h2><p class="sub">How the island is drawn. The rules and the story are the same in every style.</p>
+      <div class="themes">${MapThemes.list().map(t => `<button class="theme-card${t.id === App.mv.themeId ? ' on' : ''}" data-theme="${esc(t.id)}">
+        <div class="theme-prev"><canvas></canvas></div>
+        <div class="theme-info"><b>${esc(t.name)}</b><span>${esc(t.blurb)}</span></div></button>`).join('')}</div>
+      <div class="modal-actions"><span class="note">Want your own look? A style is one JavaScript file: see "Map themes" in the README.</span><button class="primary-btn" data-close>Done</button></div>`, { cls: 'theme-modal' });
+    $$('.theme-card', back).forEach(card => card.addEventListener('click', () => {
+      setMapTheme(card.dataset.theme);
+      $$('.theme-card', back).forEach(c => c.classList.toggle('on', c === card));
+    }));
+    // a live preview of this very island in each style
+    requestAnimationFrame(() => $$('.theme-card', back).forEach(card => {
+      if (!App.g) return;
+      const pv = new MapView($('canvas', card), { theme: card.dataset.theme, applyCss: false, labels: false, allowRotate: false, pad: { t: 6, r: 6, b: 6, l: 6 } });
+      pv.setGame(App.g);
+      const v = App.mv.view;
+      pv.view = { own: v.own.slice(), troops: v.troops.slice(), fort: (v.fort || App.g.fort).slice(), allied: v.allied, alive: v.alive, caps: v.caps };
+      pv.shown = pv.view.troops.slice();
+      pv.detail = App.mv.detail;
+      pv.draw();
+      pv.destroy();
+    }));
+  }
+
   function init() {
     App.mv = new MapView($('#map'), {
+      theme: initialTheme(),
+      onThemeReady: () => syncLegend(),
       now: () => Clock.t,
       bubbleLayer: $('#bubbles'),
       interactive: true,
@@ -1789,6 +1825,8 @@
       clickable: t => !!App.human && (App.g.own[t] === App.human.pid || (App.mv.selected >= 0 && App.g.map.terr[App.mv.selected].adj.includes(t))),
     });
     App.mv.start();
+    syncLegend();
+    $('#btn-theme').addEventListener('click', showThemes);
     document.addEventListener('click', e => {
       const a = e.target.closest('[data-act]');
       if (!a) return;

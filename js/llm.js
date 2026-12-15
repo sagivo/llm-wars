@@ -191,10 +191,23 @@
     return res;
   }
 
+  // Post-game analyst: settings.analystModel when its key is set, else a strong model from the first provider you have a key for.
+  const ANALYSTS = { anthropic: 'claude-sonnet-5-5', openai: 'gpt-5', openrouter: 'anthropic/claude-sonnet-4.5', google: 'gemini-2.5-pro', xai: 'grok-4-fast', deepseek: 'deepseek-chat', mistral: 'mistral-medium-latest', groq: 'openai/gpt-oss-120b', gateway: 'anthropic/claude-sonnet-4.5' };
+  function analystRef() {
+    const S = settings();
+    const has = p => !!(S.keys[p] || '').trim();
+    if (S.analystModel) {
+      const { provider } = parseRef(S.analystModel);
+      if (PROVIDERS[provider] && (provider === 'custom' || has(provider))) return S.analystModel;
+    }
+    const p = Object.keys(ANALYSTS).find(has);
+    return p ? `${p}:${ANALYSTS[p]}` : null;
+  }
+
   async function testModel(ref) {
     const r = await chat(ref, 'Reply with ONLY this JSON: {"ok": true, "model": "<your model name>"}', 'ping', { maxTokens: 200, timeoutSec: 30 });
     return r;
   }
 
-  window.LLM = { PROVIDERS, priceOf, settings, saveSettings, store, parseRef, shortName, labOf, chat, testModel, proxyAvailable };
+  window.LLM = { PROVIDERS, priceOf, settings, saveSettings, store, parseRef, shortName, labOf, chat, testModel, proxyAvailable, analystRef };
 })();

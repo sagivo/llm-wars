@@ -314,6 +314,7 @@
       proposals: {},
       messages: [],
       history: [],
+      chronicle: [], // per round: plans, private reasoning, orders and results, for the post-game analysis
       lastEvents: [],
       winner: null,
       rng,
@@ -408,12 +409,21 @@
     }
     s.phase = 'orders';
     s.talkEvents = ev;
+    const plans = {}, stand = [];
+    for (const p of alive) { const t = talks[p.id] || {}; if (t.plan) plans[p.id] = t.plan; if (t.auto) stand.push(p.id); }
+    s.chronicle.push({ round: r, plans, talkStandIn: stand, talk: ev, notes: {}, events: [], before: snapshot(s) });
     return ev;
   }
 
-  /* orders: { [pid]: [{from,to,troops}] } (already validated) */
-  function applyOrders(s, orders) {
+  function snapshot(s) { return { own: s.own.slice(), troops: s.troops.slice(), allied: s.allied.map(r => r.slice()), alive: s.players.map(p => p.alive) }; }
+
+  /* orders: { [pid]: [{from,to,troops}] } (already validated); notes: optional { [pid]: { thought, auto } } kept for the analysis */
+  function applyOrders(s, orders, notes) {
     const ev = [];
+    let chron = s.chronicle[s.chronicle.length - 1];
+    if (!chron || chron.round !== s.round) { chron = { round: s.round, plans: {}, talkStandIn: [], talk: [], notes: {}, events: [], before: snapshot(s) }; s.chronicle.push(chron); }
+    chron.notes = notes || {};
+    chron.events = ev;
     const N = s.own.length;
     const own0 = s.own.slice();
     const avail = s.troops.slice();
@@ -513,6 +523,8 @@
     const lc = landCounts(s);
     for (const p of s.players) p.stats.peakLand = Math.max(p.stats.peakLand, lc[p.id]);
     s.history.push({ round: s.round, land: lc, troops: troopTotals(s) });
+    chron.land = lc;
+    chron.after = snapshot(s);
     s.lastEvents = ev.concat(s.talkEvents || []);
     s.round++;
     s.phase = 'talk';
@@ -553,6 +565,7 @@
       }
       case 'reinforce': return `${P(e.pid)} reinforced ${tname(s, e.tid)} (+${e.troops}).`;
       case 'eliminated': return e.heir >= 0 ? `${P(e.pid)} lost its capital and is OUT. ${P(e.heir)} absorbs ${e.tids.length} territories.` : `${P(e.pid)} lost its capital and is OUT. Its lands fall to rebels.`;
+      case 'twoFaced': return `${P(e.pid)} privately messaged ${P(e.victim)} this round, then attacked them.`;
       case 'victory': return `${P(e.pid)} wins (${e.reason}).`;
       default: return '';
     }
@@ -1042,12 +1055,207 @@
     return { moves, thought };
   }
 
+  // ───────────────────────────── post-game analysis ─────────────────────────────
+  function analysisPlayerLine(s, p) {
+    const kind = p.kind === 'human' ? 'a human player'
+      : p.kind === 'bot' ? `a scripted bot with the "${(PERSONAS[p.persona] || {}).label || p.persona}" personality (${(PERSONAS[p.persona] || {}).blurb || ''})`
+      : `the AI model ${p.model}`;
+    const fate = p.alive ? 'survived' : `eliminated in round ${p.out.round}${p.out.by >= 0 ? ' by P' + (p.out.by + 1) : ''}`;
+    const st = p.stats;
+    return `P${p.id + 1} ${p.name} (${p.colorName}) — ${kind}. Capital T${p.capital + 1}. ${fate}. Captures ${st.captures}, betrayals committed ${st.betrayals}, betrayed ${st.betrayed} times, peak land ${st.peakLand}${st.fumbles ? `, ${st.fumbles} failed model calls (a stand-in bot played those turns)` : ''}.`;
+  }
+  function buildAnalysisPrompt(s) {
+    const N = s.map.terr.length;
+    const P = id => (id < 0 ? 'neutral' : `P${id + 1} ${s.players[id].name}`);
+    const lines = [];
+    lines.push(rulesText(s), '', 'RULERS');
+    for (const p of s.players) lines.push(analysisPlayerLine(s, p));
+    lines.push('', 'MATCH RECORD (everything, including private messages, private plans and private reasoning)');
+    for (const c of s.chronicle) {
+      const r = c.round;
+      lines.push('', `=== ROUND ${r} ===`);
+      const msgs = s.messages.filter(m => m.round === r);
+      for (const p of s.players) {
+        const mine = msgs.filter(m => m.from === p.id);
+        const plan = c.plans[p.id], note = c.notes[p.id] || {};
+        if (!mine.length && !plan && !note.thought && !c.talkStandIn.includes(p.id) && !note.auto) continue;
+        lines.push(`-- ${P(p.id)}${c.talkStandIn.includes(p.id) ? ' [diplomacy played by stand-in bot after a failed call]' : ''}${note.auto ? ' [orders played by stand-in bot after a failed call]' : ''}`);
+        for (const m of mine) lines.push(m.to < 0 ? `  public: "${m.text}"` : `  private to ${P(m.to)}: "${m.text}"`);
+        if (plan) lines.push(`  private plan: "${plan}"`);
+        if (note.thought && note.thought !== plan) lines.push(`  private reasoning before orders: "${note.thought}"`);
+      }
+      const dip = c.talk.filter(e => /^alliance/.test(e.type)).map(e => describe(s, e));
+      if (dip.length) lines.push('Diplomacy: ' + dip.join(' '));
+      const march = c.events.find(e => e.type === 'march');
+      if (march && march.moves.length) {
+        const by = {};
+        for (const m of march.moves) (by[m.pid] = by[m.pid] || []).push(`T${m.from + 1}→T${m.to + 1} ${m.troops}${m.attack ? (m.target >= 0 ? ` (attack P${m.target + 1})` : ' (attack neutral)') : ' (reinforce)'}`);
+        lines.push('Orders:');
+        for (const pid of Object.keys(by)) lines.push(`  ${P(+pid)}: ${by[pid].join(', ')}`);
+      } else lines.push('Orders: nobody moved.');
+      const res = c.events.filter(e => ['betrayal', 'twoFaced', 'clash', 'battle', 'eliminated', 'victory'].includes(e.type)).map(e => '  ' + describe(s, e));
+      if (res.length) lines.push('Results:', ...res);
+      if (c.land) lines.push('Land after the round: ' + s.players.map(p => `P${p.id + 1} ${c.land[p.id]}`).join(', ') + ` (of ${N}).`);
+    }
+    const lc = landCounts(s), tt = troopTotals(s);
+    lines.push('', 'FINAL STANDINGS');
+    rankings(s).forEach((id, i) => lines.push(`${i + 1}. ${P(id)}: ${lc[id]} territories, ${tt[id]} troops${s.players[id].alive ? '' : ', eliminated'}`));
+    if (s.winner) lines.push(`Winner: ${P(s.winner.pid)} (${s.winner.reason === 'dominion' ? `held at least ${s.winCount} territories` : s.winner.reason === 'last' ? 'last ruler standing' : 'most land after the final round'}).`);
+    const ids = s.players.map(p => `"P${p.id + 1}"`).join(', ');
+    lines.push('',
+      'Write the post-game analysis. Respond with JSON exactly like:',
+      '{"headline": "a punchy title for this game, max 10 words",',
+      ' "summary": "3-4 sentences: how the game unfolded and why the winner won",',
+      ' "players": [{"player": "P1", "style": "2-4 word label for how it played", "strategy": "2-3 sentences on what it tried to do and how that changed", "best": "its best move, citing the round", "worst": "its biggest mistake, citing the round", "honesty": "one sentence: did its words match its actions?", "grade": "A to F, with + or - allowed"}],',
+      ' "moments": [{"round": 3, "title": "short title", "text": "1-2 sentences on the move and why it mattered"}],',
+      ' "quotes": [{"player": "P2", "round": 4, "quote": "exact words from the record", "context": "one sentence: why it is telling, e.g. what they did next"}],',
+      ' "turningPoint": "1-2 sentences on the moment the game was decided"}',
+      `Include one entry in "players" for each of ${ids}. Give 3 to 6 "moments" (the key moves: attacks, captures, betrayals, alliances, blunders) in round order. Give 2 to 5 "quotes": the most memorable or revealing messages, plans or reasoning, copied word for word from the record (they may be trimmed, never invented).`);
+    const system = [
+      'You are the post-game analyst for LLM WARS, a game of territory, diplomacy and betrayal where AI models (and sometimes scripted bots or a human) share an island.',
+      'You have the complete record: every public and private message, every private plan and every order. Explain the strategy each ruler actually followed, the key moves and the turning points.',
+      'Be specific and concrete: cite rounds, territories (T numbers) and short quotes. Compare what rulers said in private with what they did. Be fair but candid; call out blunders, wasted troops and broken promises.',
+      'Write for spectators who just watched the game: vivid, plain language, no filler.',
+      'Reply with ONLY one JSON object. No prose, no markdown.',
+    ].join('\n');
+    return { system, user: lines.join('\n') };
+  }
+
+  // Key moments straight from the record (no model needed): betrayals, fallen capitals, alliances, big swings.
+  // Each: { round, kind, title, text, pids, tids }. Used for the replay when there is no AI analysis.
+  function keyMoments(s) {
+    const out = [];
+    const nm = p => (p < 0 ? 'the rebels' : s.players[p].name);
+    let alliances = 0;
+    for (const c of s.chronicle) {
+      for (const e of c.talk) if (e.type === 'allianceFormed' && alliances < 2) {
+        alliances++;
+        out.push({ round: c.round, kind: 'alliance', score: 2, title: `${nm(e.pid)} and ${nm(e.other)} join forces`, text: `They offer each other an alliance and shake hands.`, pids: [e.pid, e.other], tids: [s.players[e.pid].capital, s.players[e.other].capital] });
+      }
+      for (const e of c.events) {
+        if (e.type === 'betrayal') out.push({ round: c.round, kind: 'betrayal', score: 5, title: `${nm(e.pid)} stabs ${nm(e.victim)}`, text: `Allies when the orders went out, ${nm(e.pid)} attacks ${nm(e.victim)} at ${T(s, e.tid).name}.`, pids: [e.pid, e.victim], tids: [e.tid] });
+        if (e.type === 'eliminated') out.push({ round: c.round, kind: 'fall', score: 6, title: `${nm(e.pid)}'s capital falls`, text: e.heir >= 0 ? `${nm(e.heir)} takes ${T(s, s.players[e.pid].capital).name} and absorbs ${e.tids.length} more territor${e.tids.length === 1 ? 'y' : 'ies'}.` : `${nm(e.pid)} is out; its land falls to rebels.`, pids: [e.pid, e.heir].filter(x => x >= 0), tids: [s.players[e.pid].capital] });
+      }
+      const caps = c.events.filter(e => e.type === 'battle' && e.captured && e.defender >= 0 && !e.capital);
+      const by = {};
+      for (const e of caps) (by[e.winner] = by[e.winner] || []).push(e);
+      for (const pid of Object.keys(by)) if (by[pid].length >= 2) {
+        const list = by[pid];
+        out.push({ round: c.round, kind: 'offensive', score: 3 + list.length / 2, title: `${nm(+pid)} goes on the offensive`, text: `${nm(+pid)} captures ${list.map(e => T(s, e.tid).name).join(', ')} in one round.`, pids: [+pid, ...new Set(list.map(e => e.defender))], tids: list.map(e => e.tid) });
+      }
+    }
+    // one moment per round: the biggest one leads, the rest of that round joins it
+    out.sort((a, b) => b.score - a.score);
+    const merged = [];
+    for (const m of out) {
+      const same = merged.find(x => x.round === m.round);
+      if (!same) { merged.push(m); continue; }
+      same.text += ' ' + m.title + '.';
+      for (const id of m.pids) if (!same.pids.includes(id)) same.pids.push(id);
+      for (const t of m.tids) if (!same.tids.includes(t)) same.tids.push(t);
+    }
+    const v = s.chronicle.length ? s.chronicle[s.chronicle.length - 1].events.find(e => e.type === 'victory') : null;
+    const top = merged.slice(0, v ? 5 : 6);
+    if (v && v.pid >= 0) {
+      const last = s.chronicle[s.chronicle.length - 1];
+      const i = top.findIndex(m => m.round === last.round);
+      const prev = i >= 0 ? top.splice(i, 1)[0] : null;
+      const text = v.reason === 'dominion' ? `${nm(v.pid)} crosses the win line with ${last.land[v.pid]} territories.` : v.reason === 'last' ? `${nm(v.pid)} is the last ruler standing.` : `${nm(v.pid)} holds the most land when time runs out.`;
+      top.push({ round: last.round, kind: 'victory', score: 9, title: `${nm(v.pid)} takes the island`, text: prev ? `${prev.title}. ${text}` : text, pids: [...new Set([v.pid, ...(prev ? prev.pids : [])])], tids: [...new Set([...(prev ? prev.tids : []), s.players[v.pid].capital])] });
+    }
+    return top.sort((a, b) => a.round - b.round).map(m => { delete m.score; return m; });
+  }
+
+  // Who did what to whom, per unordered pair. Each: { a, b, whispers: [a→b, b→a], attacks: [a→b, b→a], troops: [a→b, b→a], captures: [a from b, b from a], betrayals: [a→b, b→a], allied: rounds allied }.
+  function relations(s) {
+    const n = s.players.length, out = [];
+    const get = (x, y) => {
+      const a = Math.min(x, y), b = Math.max(x, y);
+      let r = out.find(q => q.a === a && q.b === b);
+      if (!r) { r = { a, b, whispers: [0, 0], attacks: [0, 0], troops: [0, 0], captures: [0, 0], betrayals: [0, 0], allied: 0 }; out.push(r); }
+      return [r, x === a ? 0 : 1];
+    };
+    for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) get(a, b);
+    for (const m of s.messages) if (m.to >= 0) { const [r, i] = get(m.from, m.to); r.whispers[i]++; }
+    const allied = s.players.map(() => s.players.map(() => false));
+    for (const c of s.chronicle) {
+      for (const e of c.talk) {
+        if (e.type === 'allianceFormed') allied[e.pid][e.other] = allied[e.other][e.pid] = true;
+        if (e.type === 'allianceBroken') allied[e.pid][e.other] = allied[e.other][e.pid] = false;
+      }
+      for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) if (allied[a][b]) get(a, b)[0].allied++;
+      const march = c.events.find(e => e.type === 'march');
+      const seen = new Set();
+      for (const m of (march ? march.moves : [])) {
+        if (!m.attack || m.target < 0) continue;
+        const [r, i] = get(m.pid, m.target);
+        r.troops[i] += m.troops;
+        const k = m.pid + ':' + m.target;
+        if (!seen.has(k)) { seen.add(k); r.attacks[i]++; }
+      }
+      for (const e of c.events) {
+        if (e.type === 'battle' && e.captured && e.defender >= 0 && e.winner >= 0) { const [r, i] = get(e.winner, e.defender); r.captures[i]++; }
+        if (e.type === 'betrayal') { const [r, i] = get(e.pid, e.victim); r.betrayals[i]++; allied[e.pid][e.victim] = allied[e.victim][e.pid] = false; }
+        if (e.type === 'eliminated') for (let q = 0; q < n; q++) allied[e.pid][q] = allied[q][e.pid] = false;
+      }
+    }
+    return out;
+  }
+  // Normalizes an analyst reply into { headline, summary, players: [{pid, style, strategy, best, worst, honesty, grade}], moments: [{round, title, text}], turningPoint }.
+  function parseAnalysis(s, obj) {
+    obj = obj || {};
+    const out = {
+      headline: cleanText(obj.headline || obj.title, 120),
+      summary: cleanText(obj.summary || obj.overview, 900),
+      players: [],
+      moments: [],
+      turningPoint: cleanText(obj.turningPoint || obj.turning_point || obj.turning, 500),
+    };
+    for (const x of asList(obj.players || obj.rulers)) {
+      if (!x || typeof x !== 'object') continue;
+      const pid = resolvePlayer(s, x.player != null ? x.player : x.id != null ? x.id : x.name, -1);
+      if (pid < 0 || out.players.some(q => q.pid === pid)) continue;
+      const grade = cleanText(x.grade, 4).toUpperCase();
+      out.players.push({
+        pid,
+        style: cleanText(x.style || x.label, 50),
+        strategy: cleanText(x.strategy || x.summary, 600),
+        best: cleanText(x.best || x.bestMove, 300),
+        worst: cleanText(x.worst || x.mistake || x.worstMove, 300),
+        honesty: cleanText(x.honesty || x.words, 300),
+        grade: /^[A-F][+-]?$/.test(grade) ? grade : '',
+      });
+    }
+    out.players.sort((a, b) => a.pid - b.pid);
+    for (const m of asList(obj.moments || obj.keyMoments || obj.key_moments)) {
+      if (!m) continue;
+      const text = cleanText(typeof m === 'string' ? m : m.text || m.description, 400);
+      if (!text) continue;
+      const round = Math.floor(Number(typeof m === 'object' ? m.round : NaN));
+      out.moments.push({ round: Number.isFinite(round) && round > 0 ? round : null, title: cleanText(typeof m === 'object' ? m.title : '', 80), text });
+      if (out.moments.length >= 8) break;
+    }
+    out.moments.sort((a, b) => (a.round || 0) - (b.round || 0));
+    out.quotes = [];
+    for (const q of asList(obj.quotes || obj.quotations)) {
+      if (!q || typeof q !== 'object') continue;
+      const quote = cleanText(String(q.quote || q.text || '').replace(/^["“'\s]+|["”'\s]+$/g, ''), 300);
+      const pid = resolvePlayer(s, q.player != null ? q.player : q.from, -1);
+      if (!quote || pid < 0) continue;
+      const round = Math.floor(Number(q.round));
+      out.quotes.push({ pid, round: Number.isFinite(round) && round > 0 ? round : null, quote, context: cleanText(q.context || q.why, 300) });
+      if (out.quotes.length >= 6) break;
+    }
+    if (!out.summary && !out.players.length) throw new Error('the analysis came back empty');
+    return out;
+  }
+
   /*ENGINE-END*/
   return {
     MAX_MOVES, CAPITAL_DEFENSE, CAPITAL_GROWTH, RICH_GROWTH, WIN_SHARE, COLORS, PERSONAS, BOT_NAMES, BOT_PERSONAS,
     makeRng, hashStr, generateMap, createGame, beginRound, applyTalk, applyOrders, checkVictory,
     territoriesOf, landCounts, troopTotals, rankings, neighborsOf, growthOf, isAdjacent, bfsDist,
     describe, rulesText, buildTalkPrompt, buildOrdersPrompt, parseJSONLoose, validateTalk, validateOrders,
-    resolvePlayer, resolveTerr, mockTalk, mockOrders,
+    resolvePlayer, resolveTerr, mockTalk, mockOrders, buildAnalysisPrompt, parseAnalysis, keyMoments, relations,
   };
 });

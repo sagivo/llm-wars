@@ -30,7 +30,7 @@
   function serial() { let chain = Promise.resolve(); return { push(fn) { chain = chain.then(fn); return chain; }, get done() { return chain; } }; }
 
   const App = { g: null, mv: null, token: 0, setup: null, usage: {}, human: null, homeOpen: true, thinking: new Set(), fumbled: {} };
-  window.__app = App;
+  window.__app = App; App.clock = Clock; // debug handles
 
   // ───────────── names ─────────────
   function prettyModel(ref) {
@@ -76,6 +76,7 @@
     opts = opts || {};
     App.token++;
     const tk = App.token;
+    stopReplay(true);
     const old = Clock.waiters; Clock.waiters = []; old.forEach(w => w.res());
     Clock.paused = false; syncPlayBtn();
     if (opts.speed) setSpeed(opts.speed);
@@ -93,7 +94,7 @@
     const seed = opts.seed || (Math.random() * 2 ** 31) >>> 0;
     const g = E.createGame({ seed, players, maxRounds: setup.rounds || 12, territories: P * per + (P === 2 ? 6 : 2) });
     App.g = g;
-    App.usage = {}; App.fumbled = {}; App.lastPlan = {}; App.lastQuote = {}; App.thinking.clear();
+    App.usage = {}; App.fumbled = {}; App.analysis = null; App.lastPlan = {}; App.lastQuote = {}; App.thinking.clear();
     setFollow(-1); closeSheet(); $('.side.right').classList.remove('composing');
     App.humanPid = g.players.findIndex(p => p.kind === 'human');
     App.human = null;
@@ -169,10 +170,11 @@
     // ── ORDERS ──
     setPhase('orders');
     caption('Secret orders', 'Each ruler picks up to 3 moves. All armies move at the same moment.');
-    const orders = {};
+    const orders = {}, notes = {};
     const thoughts = [];
     await Promise.all(alive.map(p => getOrders(p.id, tk).then(o => {
       orders[p.id] = o.moves;
+      notes[p.id] = { thought: o.thought || '', auto: !!o.auto };
       if (o.thought && g.players[p.id].kind === 'llm') { if (hold) thoughts.push([p.id, o.thought]); else feedThought(p.id, o.thought, 'orders'); }
     })));
     guard(tk);
@@ -182,7 +184,7 @@
     // ── BATTLE ──
     setPhase('battle');
     mv.planned = [];
-    const ev = E.applyOrders(g, orders);
+    const ev = E.applyOrders(g, orders, notes);
     await animateBattle(ev, tk);
     mv.syncFromState();
     renderPlayers();
@@ -415,6 +417,7 @@
     if (!p) return;
     feedBig('win', 'crown', 'Victory', `${pn(p)} ${reasonText(g, w)}`);
     caption(`${p.name} wins`, reasonText(g, w));
+    if (!App.background) startAnalysis(tk);
     await banner('fall', 'Victory', `${esc(p.name)} wins`, esc(reasonText(g, w)), 2200);
     guard(tk);
     if (App.background) { await wait(2500); startMatch(demoSetup(), { background: true, speed: 2 }); return; }
@@ -425,6 +428,389 @@
     if (w.reason === 'dominion') return `holds ${lc[w.pid]} of ${g.map.terr.length} territories`;
     if (w.reason === 'last') return 'is the last ruler standing';
     return `holds the most land after ${g.maxRounds} rounds (${lc[w.pid]} territories)`;
+  }
+
+  // ───────────── post-game analysis ─────────────
+  // When a watched game ends you get a debrief built from the record (momentum, rivalries, key moves, a replay on the map),
+  // plus an AI analyst's write-up when you have a key (settings.analystModel, else the first provider with a key).
+  async function startAnalysis(tk) {
+    const g = App.g, ref = LLM.analystRef();
+    const a = App.analysis = { status: ref ? 'loading' : 'off', ref, data: null, error: '' };
+    renderAnalysis();
+    if (!ref) { feedBig('insight', 'spark', 'Game analysis', `See how the game turned: momentum, rivalries and a replay of the key moves. <button class="an-open" data-act="debrief">Open it</button>`); return; }
+    try {
+      const prompt = E.buildAnalysisPrompt(g);
+      const opts = { maxTokens: 6000, timeoutSec: Math.max(150, LLM.settings().timeoutSec || 0) };
+      const u = usageOf('analyst');
+      const count = r => { u.calls++; u.inTok += r.inTok || 0; u.outTok += r.outTok || 0; u.cost += r.cost || 0; u.ms += r.ms || 0; };
+      let res = await LLM.chat(ref, prompt.system, prompt.user, opts);
+      count(res);
+      if (tk !== App.token || App.analysis !== a) return;
+      let obj;
+      try { obj = E.parseJSONLoose(res.text); }
+      catch {
+        console.warn('[analyst] unparseable reply:', res.text);
+        res = await LLM.chat(ref, prompt.system, prompt.user + '\n\nIMPORTANT: Reply with ONLY the JSON object described above. No other text.', opts);
+        count(res);
+        if (tk !== App.token || App.analysis !== a) return;
+        obj = E.parseJSONLoose(res.text);
+      }
+      a.data = E.parseAnalysis(g, obj);
+      a.status = 'done';
+      $('#cost').hidden = false; updateCost();
+      feedBig('insight', 'spark', 'Game analysis', `${esc(a.data.headline || 'The analyst has reviewed the game')} <button class="an-open" data-act="debrief">Read it</button>`);
+    } catch (e) {
+      if (tk !== App.token || App.analysis !== a) return;
+      console.warn('[analyst] failed:', e);
+      a.status = 'error';
+      a.error = e.message || String(e);
+      feedEv('fumble', 'alert', `The game analysis failed (${esc(a.error)}). <button class="an-open" data-act="debrief">Open the analysis</button>`, 'war');
+    }
+    renderAnalysis();
+  }
+  const anData = () => (App.analysis && App.analysis.status === 'done' ? App.analysis.data : null);
+  const anLoading = () => !!App.analysis && App.analysis.status === 'loading';
+  const skel = n => `<div class="skel">${Array.from({ length: n }, (_, i) => `<i style="width:${[96, 88, 70, 92, 60][i % 5]}%"></i>`).join('')}</div>`;
+  const whoChip = pid => { const p = App.g.players[pid]; return `<span class="an-who" style="--c:${p.color}"><i></i>${esc(p.name)}</span>`; };
+  function gameFacts(g) {
+    const pub = g.messages.filter(m => m.to < 0).length, priv = g.messages.length - pub;
+    const betrayals = g.players.reduce((a, p) => a + p.stats.betrayals, 0), falls = g.players.filter(p => !p.alive).length;
+    return { pub, priv, betrayals, falls, rounds: g.chronicle.length };
+  }
+  function analystLine() {
+    const a = App.analysis;
+    if (!a || a.status === 'off') return 'from the match record';
+    return `by ${esc(prettyModel(a.ref))}`;
+  }
+
+  // Key moves for the replay: the analyst's when it has them (with the players and territories it names), else from the record.
+  function replayMoments() {
+    const g = App.g, d = anData();
+    let list;
+    if (d && d.moments.some(m => m.round)) {
+      list = d.moments.filter(m => m.round && m.round <= g.chronicle.length).map(m => {
+        const txt = (m.title + ' ' + m.text);
+        const tids = [...new Set([...txt.matchAll(/\bT(\d+)\b/g)].map(x => +x[1] - 1).filter(t => g.map.terr[t]))];
+        g.map.terr.forEach(t => { if (txt.includes(t.name) && !tids.includes(t.id)) tids.push(t.id); });
+        const pids = g.players.filter(p => txt.includes(p.name) || new RegExp(`\\bP${p.id + 1}\\b`).test(txt)).map(p => p.id);
+        return { round: m.round, title: m.title || `Round ${m.round}`, text: m.text, pids, tids };
+      });
+    } else list = E.keyMoments(g);
+    const quotes = d ? d.quotes : fallbackQuotes();
+    return list.map(m => Object.assign({}, m, { quotes: quotes.filter(q => q.round === m.round) }));
+  }
+  // Without an analyst: the private messages that were followed by an attack on the same ruler.
+  function fallbackQuotes() {
+    const g = App.g;
+    return g.messages.filter(m => m.struck).slice(0, 4).map(m => ({ pid: m.from, round: m.round, quote: m.text, context: `Sent privately to ${g.players[m.to].name}, then attacked them the same round.` }));
+  }
+
+  // teaser inside the victory card
+  function analysisTeaser() {
+    const g = App.g, a = App.analysis;
+    if (!a) return '';
+    const f = gameFacts(g), d = anData();
+    let body;
+    if (a.status === 'loading') body = `<div class="an-loading"><span class="dots"><i></i><i></i><i></i></span>${esc(prettyModel(a.ref))} is reading ${f.pub + f.priv} messages, every private plan and every order…</div>`;
+    else if (a.status === 'error') body = `<div class="an-error">${icon('alert')}<span>The AI write-up failed: ${esc(a.error)}</span><button class="ghost-btn small" data-act="an-retry">${icon('refresh')}<span>Try again</span></button></div>`;
+    else if (d) body = `${d.headline ? `<h3>${esc(d.headline)}</h3>` : ''}${d.summary ? `<p class="an-sum">${esc(d.summary)}</p>` : ''}`;
+    else body = `<p class="an-sum dim">See how the game turned: who rose and fell each round, who fought whom, and a replay of the key moves. Add an API key in setup and an AI analyst will also explain each ruler's strategy.</p>`;
+    return `<div class="an-head"><span class="an-k">${icon('spark')}Game analysis</span><span class="an-by">${analystLine()}</span></div>${body}
+      <div class="an-cta"><button class="primary-btn" data-act="debrief">${icon('spark')}<span>Open the analysis</span></button><button class="ghost-btn" data-act="replay">${icon('play')}<span>Replay the key moves</span></button></div>`;
+  }
+
+  // ── momentum: territories per ruler per round, a line each ──
+  function momentumSvg() {
+    const g = App.g, C = g.chronicle, R = C.length;
+    const series = g.players.map(p => {
+      const pts = [[0, 1]];
+      for (const c of C) {
+        if (!c.land) break;
+        pts.push([c.round, c.land[p.id]]);
+        if (p.out && p.out.round === c.round) break;
+      }
+      return { p, pts };
+    });
+    const maxY = Math.max(g.winCount, ...series.flatMap(s => s.pts.map(x => x[1]))) + 1;
+    const narrow = isPhone(), W = narrow ? 390 : 560, H = narrow ? 230 : 250, L = 28, Rm = narrow ? 84 : 92, T = 16, B = 28;
+    const x = r => L + (r / Math.max(1, R)) * (W - L - Rm), y = v => T + (1 - v / maxY) * (H - T - B);
+    const step = maxY > 16 ? 5 : maxY > 8 ? 2 : 1;
+    let grid = '';
+    for (let v = 0; v <= maxY; v += step) grid += `<line x1="${L}" x2="${W - Rm}" y1="${y(v)}" y2="${y(v)}" class="mg"/><text x="${L - 8}" y="${y(v) + 4}" class="mt" text-anchor="end">${v}</text>`;
+    const xEvery = R > (narrow ? 8 : 12) ? 2 : 1;
+    for (let r = 0; r <= R; r += xEvery) grid += `<text x="${x(r)}" y="${H - 8}" class="mt" text-anchor="middle">${r === 0 ? 'start' : 'R' + r}</text>`;
+    const win = `<line x1="${L}" x2="${W - Rm}" y1="${y(g.winCount)}" y2="${y(g.winCount)}" class="mwin"/><text x="${W - Rm + 6}" y="${y(g.winCount) + 4}" class="mt">win line ${g.winCount}</text>`;
+    // moment markers along the bottom
+    const moments = replayMoments();
+    const marks = moments.map((m, i) => `<g class="mmark" data-act="replay" data-i="${i}" tabindex="0"><title>Replay round ${m.round}: ${esc(m.title)}</title><line x1="${x(m.round)}" x2="${x(m.round)}" y1="${T}" y2="${H - B}" /><circle cx="${x(m.round)}" cy="${H - B}" r="8"/><text x="${x(m.round)}" y="${H - B + 3.5}" text-anchor="middle">${i + 1}</text></g>`).join('');
+    const lines = series.map(({ p, pts }) => `<polyline points="${pts.map(([r, v]) => `${x(r)},${y(v)}`).join(' ')}" style="stroke:${p.color}" class="ml${p.alive ? '' : ' out'}"/>`).join('');
+    // betrayals: a red ring on the betrayer's line; eliminations: an x at the end
+    let dots = '';
+    for (const c of C) for (const e of c.events) {
+      if (e.type === 'betrayal' && c.land) dots += `<circle cx="${x(c.round)}" cy="${y(c.land[e.pid])}" r="5" class="mbet"><title>Round ${c.round}: ${esc(g.players[e.pid].name)} betrays ${esc(g.players[e.victim].name)}</title></circle>`;
+    }
+    // end labels, pushed apart so they never overlap
+    const ends = series.map(({ p, pts }) => ({ p, r: pts[pts.length - 1][0], v: pts[pts.length - 1][1], yy: y(pts[pts.length - 1][1]) }));
+    const lab = ends.filter(e => e.r === R).sort((a, b) => a.yy - b.yy);
+    for (let i = 1; i < lab.length; i++) if (lab[i].yy - lab[i - 1].yy < 13) lab[i].yy = lab[i - 1].yy + 13;
+    const endMarks = ends.map(e => e.p.alive
+      ? `<circle cx="${x(e.r)}" cy="${y(e.v)}" r="4.5" style="fill:${e.p.color}" class="mend"/>`
+      : `<g class="mx" style="color:${e.p.color}"><title>${esc(e.p.name)} eliminated in round ${e.r}</title><circle cx="${x(e.r)}" cy="${y(e.v)}" r="6"/><path d="M${x(e.r) - 3} ${y(e.v) - 3}l6 6M${x(e.r) + 3} ${y(e.v) - 3}l-6 6"/></g>`).join('');
+    const labels = lab.map(e => `<text x="${W - Rm + 10}" y="${e.yy + 4}" class="mlab"><tspan style="fill:${e.p.color}">●</tspan> ${esc(e.p.name.length > 13 ? e.p.name.slice(0, 12) + '…' : e.p.name)} ${e.v}</text>`).join('');
+    return `<div class="mom" data-r="${R}" data-l="${L}" data-w="${W}" data-rm="${Rm}"><svg viewBox="0 0 ${W} ${H}" class="momsvg" role="img" aria-label="Territories held by each ruler, round by round">${grid}${win}${lines}<line class="mcross" y1="${T}" y2="${H - B}" x1="0" x2="0" visibility="hidden"/><rect class="mhit" x="${L}" y="${T}" width="${W - L - Rm}" height="${H - T - B}"/>${marks}${dots}${endMarks}${labels}</svg><div class="mtip" hidden></div></div>
+      <div class="mlegend">${g.players.map(p => `<span><i style="--c:${p.color}"></i>${esc(p.name)}</span>`).join('')}<span><b class="lg-bet"></b>betrayal</span><span><b class="lg-out">×</b>eliminated</span><span><b class="lg-mark">1</b>key move (click to replay)</span></div>`;
+  }
+  function bindMomentum(root) {
+    const box = $('.mom', root);
+    if (!box) return;
+    const g = App.g, svg = $('svg', box), tip = $('.mtip', box), cross = $('.mcross', box), hit = $('.mhit', box);
+    const R = +box.dataset.r, L = +box.dataset.l, W = +box.dataset.w, Rm = +box.dataset.rm;
+    hit.addEventListener('mousemove', ev => {
+      const pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
+      const p = pt.matrixTransform(svg.getScreenCTM().inverse());
+      const r = Math.max(0, Math.min(R, Math.round((p.x - L) / (W - L - Rm) * R)));
+      const cx = L + r / Math.max(1, R) * (W - L - Rm);
+      cross.setAttribute('x1', cx); cross.setAttribute('x2', cx); cross.setAttribute('visibility', 'visible');
+      const land = r === 0 ? g.players.map(() => 1) : g.chronicle[r - 1].land;
+      const rows = g.players.map(q => ({ q, v: land[q.id], out: q.out && q.out.round < r })).filter(x => !x.out).sort((a, b) => b.v - a.v);
+      tip.innerHTML = `<b>${r === 0 ? 'Start' : 'After round ' + r}</b>${rows.map(x => `<div><i style="--c:${x.q.color}"></i>${esc(x.q.name)}<span>${x.v}</span></div>`).join('')}`;
+      tip.hidden = false;
+      const bw = box.clientWidth, px = cx / W * bw;
+      tip.style.left = (px > bw * 0.6 ? px - tip.offsetWidth - 12 : px + 12) + 'px';
+    });
+    hit.addEventListener('mouseleave', () => { tip.hidden = true; cross.setAttribute('visibility', 'hidden'); });
+  }
+
+  // ── who fought whom: rulers on a circle, alliances, attacks (thicker = more troops), betrayals ──
+  function relationsSvg() {
+    const g = App.g, n = g.players.length, rel = E.relations(g);
+    const W = 380, H = 290, cx = W / 2, cy = H / 2 + 2, rad = n === 2 ? 110 : 108, nr = 21;
+    const pos = g.players.map((p, i) => { const a = -Math.PI / 2 + i * 2 * Math.PI / n + (n === 2 ? Math.PI / 2 : 0); return [cx + rad * Math.cos(a), cy + rad * Math.sin(a)]; });
+    let back = '', mid = '', top = '';
+    const curve = (a, b, bend) => {
+      const [x0, y0] = pos[a], [x1, y1] = pos[b];
+      const dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy), nx = -dy / len, ny = dx / len;
+      const qx = (x0 + x1) / 2 + nx * bend, qy = (y0 + y1) / 2 + ny * bend;
+      // trim both ends to the node edge
+      const t0 = (nr + 3) / len, t1 = 1 - (nr + 7) / len;
+      const P = t => { const u = 1 - t; return [u * u * x0 + 2 * u * t * qx + t * t * x1, u * u * y0 + 2 * u * t * qy + t * t * y1]; };
+      const D = t => { const u = 1 - t; return [2 * u * (qx - x0) + 2 * t * (x1 - qx), 2 * u * (qy - y0) + 2 * t * (y1 - qy)]; };
+      return { P, D, t0, t1, q: [qx, qy] };
+    };
+    const maxTroops = Math.max(1, ...rel.flatMap(r => r.troops));
+    for (const r of rel) {
+      const A = g.players[r.a], Bp = g.players[r.b];
+      const w = r.whispers[0] + r.whispers[1];
+      if (w) back += `<line x1="${pos[r.a][0]}" x2="${pos[r.b][0]}" y1="${pos[r.a][1]}" y2="${pos[r.b][1]}" class="rw" style="stroke-width:${Math.min(4, 0.8 + w * 0.25)}"><title>${esc(A.name)} ↔ ${esc(Bp.name)}: ${w} private message${w > 1 ? 's' : ''} (${r.whispers[0]} / ${r.whispers[1]})</title></line>`;
+      if (r.allied) back += `<line x1="${pos[r.a][0]}" x2="${pos[r.b][0]}" y1="${pos[r.a][1]}" y2="${pos[r.b][1]}" class="ra" style="stroke-width:${Math.min(7, 2 + r.allied * 0.5)}"><title>${esc(A.name)} + ${esc(Bp.name)}: allied for ${r.allied} round${r.allied > 1 ? 's' : ''}</title></line>`;
+      for (const i of [0, 1]) {
+        if (!r.troops[i]) continue;
+        const from = i === 0 ? r.a : r.b, to = i === 0 ? r.b : r.a, P = g.players[from];
+        const c = curve(from, to, 26);
+        const [sx, sy] = c.P(c.t0), [ex, ey] = c.P(c.t1);
+        const [dx, dy] = c.D(c.t1), dl = Math.hypot(dx, dy), ux = dx / dl, uy = dy / dl;
+        const sw = 1.5 + 5.5 * Math.sqrt(r.troops[i] / maxTroops);
+        const hl = 6 + sw * 1.2;
+        const tip = `${esc(P.name)} → ${esc(g.players[to].name)}: ${r.attacks[i]} attack round${r.attacks[i] > 1 ? 's' : ''}, ${r.troops[i]} troops sent, ${r.captures[i]} territor${r.captures[i] === 1 ? 'y' : 'ies'} taken${r.betrayals[i] ? ', BETRAYAL' : ''}`;
+        const [qx, qy] = c.q;
+        mid += `<g class="rk"><title>${tip}</title><path class="rc" d="M${sx} ${sy} Q${qx} ${qy} ${ex - ux * hl * 0.6} ${ey - uy * hl * 0.6}" style="stroke:${P.color};stroke-width:${sw}"/><path d="M${ex + ux * 4} ${ey + uy * 4} L${ex - ux * hl - uy * hl * 0.55} ${ey - uy * hl + ux * hl * 0.55} L${ex - ux * hl + uy * hl * 0.55} ${ey - uy * hl - ux * hl * 0.55}z" style="fill:${P.color}"/></g>`;
+        if (r.betrayals[i]) { const [bx, by] = c.P(0.5); top += `<g class="rb"><title>${esc(P.name)} betrayed ${esc(g.players[to].name)}</title><circle cx="${bx}" cy="${by}" r="10"/><use href="#i-dagger" x="${bx - 7}" y="${by - 7}" width="14" height="14"/></g>`; }
+      }
+    }
+    const nodes = g.players.map((p, i) => {
+      const [x, y] = pos[i];
+      const below = y >= cy - 4;
+      return `<g class="rn${p.alive ? '' : ' out'}"><circle cx="${x}" cy="${y}" r="${nr}" style="fill:${p.color}"/><text x="${x}" y="${y + 4.5}" text-anchor="middle" class="ri">${esc(initials(p))}</text><text x="${x}" y="${below ? y + nr + 15 : y - nr - 8}" text-anchor="middle" class="rl">${esc(p.name.length > 16 ? p.name.slice(0, 15) + '…' : p.name)}${p.alive ? '' : ' ✝'}</text></g>`;
+    }).join('');
+    return `<svg viewBox="0 0 ${W} ${H}" class="relsvg" role="img" aria-label="Alliances, attacks and betrayals between rulers">${back}${mid}${nodes}${top}</svg>
+      <div class="mlegend"><span><b class="lg-ally"></b>alliance</span><span><b class="lg-atk"></b>attacks (thicker = more troops)</span><span><b class="lg-dm"></b>private messages</span><span><b class="lg-dag">${icon('dagger')}</b>betrayal</span></div>`;
+  }
+  function rivalryFacts() {
+    const rel = E.relations(App.g);
+    const by = (f) => rel.slice().sort((a, b) => f(b) - f(a))[0];
+    const facts = [];
+    const fierce = by(r => r.troops[0] + r.troops[1]);
+    if (fierce && fierce.troops[0] + fierce.troops[1] > 0) facts.push(`<div class="rf"><b>Fiercest rivalry</b>${whoChip(fierce.a)}<span class="vs">vs</span>${whoChip(fierce.b)}<small>${fierce.troops[0] + fierce.troops[1]} troops thrown at each other</small></div>`);
+    const ally = by(r => r.allied);
+    if (ally && ally.allied) facts.push(`<div class="rf"><b>Longest alliance</b>${whoChip(ally.a)}<span class="vs">+</span>${whoChip(ally.b)}<small>${ally.allied} round${ally.allied > 1 ? 's' : ''}${ally.betrayals[0] + ally.betrayals[1] ? ', ended in betrayal' : ''}</small></div>`);
+    const talk = by(r => r.whispers[0] + r.whispers[1]);
+    if (talk && talk.whispers[0] + talk.whispers[1] > 0) facts.push(`<div class="rf"><b>Most private talk</b>${whoChip(talk.a)}<span class="vs">↔</span>${whoChip(talk.b)}<small>${talk.whispers[0] + talk.whispers[1]} private messages</small></div>`);
+    return facts.length ? `<div class="rfacts">${facts.join('')}</div>` : '';
+  }
+
+  function debriefHtml() {
+    const g = App.g, a = App.analysis || { status: 'off' }, d = anData(), loading = anLoading();
+    const w = g.players[g.winner.pid] || g.players[0];
+    const f = gameFacts(g), moments = replayMoments();
+    const lc = E.landCounts(g), order = E.rankings(g);
+    const quotes = d ? d.quotes : fallbackQuotes();
+    const card = pid => {
+      const p = g.players[pid], x = d && d.players.find(q => q.pid === pid), st = p.stats, rank = order.indexOf(pid) + 1;
+      return `<div class="an-p" style="--c:${p.color}">
+        <div class="an-ph"><span class="an-rank">#${rank}</span>${whoChip(pid)}${x && x.style ? `<span class="an-style">${esc(x.style)}</span>` : ''}${x && x.grade ? `<span class="an-grade g-${x.grade[0]}" title="Analyst's grade">${esc(x.grade)}</span>` : ''}</div>
+        <div class="an-model">${esc(subtitle(p))}</div>
+        <div class="an-stats"><span><b>${lc[pid]}</b>land</span><span><b>${st.peakLand}</b>peak</span><span><b>${st.captures}</b>captured</span><span><b>${st.whispers}</b>whispers</span><span class="${st.betrayals ? 'red' : ''}"><b>${st.betrayals}</b>betrayals</span><span><b>${p.alive ? 'alive' : 'out R' + p.out.round}</b>fate</span></div>
+        ${x ? `${x.strategy ? `<p>${esc(x.strategy)}</p>` : ''}
+          ${x.best ? `<div class="an-kv good"><b>Best move</b>${esc(x.best)}</div>` : ''}
+          ${x.worst ? `<div class="an-kv bad"><b>Mistake</b>${esc(x.worst)}</div>` : ''}
+          ${x.honesty ? `<div class="an-kv"><b>Word vs deed</b>${esc(x.honesty)}</div>` : ''}`
+          : loading ? skel(3) : p.plan ? `<div class="an-kv"><b>Last private plan</b>“${esc(p.plan)}”</div>` : ''}
+      </div>`;
+    };
+    return `
+      <div class="db-hero" style="--pc:${w.color}">
+        <div class="an-head"><span class="an-k">${icon('spark')}Game analysis</span><span class="an-by">${analystLine()}</span></div>
+        <h2>${esc(d && d.headline ? d.headline : `${w.name} wins`)}</h2>
+        ${d && d.summary ? `<p class="an-sum">${esc(d.summary)}</p>` : loading ? `<div class="an-loading"><span class="dots"><i></i><i></i><i></i></span>${esc(prettyModel(a.ref))} is reading ${f.pub + f.priv} messages, every private plan and every order. The charts below are ready now.</div>${skel(3)}`
+          : a.status === 'error' ? `<div class="an-error">${icon('alert')}<span>The AI write-up failed: ${esc(a.error)}</span><button class="ghost-btn small" data-act="an-retry">${icon('refresh')}<span>Try again</span></button></div>`
+          : `<p class="an-sum dim">${esc(w.name)} ${esc(reasonText(g, g.winner))}. Add an API key in setup and an AI analyst will explain each ruler's strategy here.</p>`}
+        <div class="db-cta">${moments.length ? `<button class="primary-btn" data-act="replay">${icon('play')}<span>Replay the ${moments.length} key moves on the map</span></button>` : ''}
+          <div class="db-facts"><span><b>${f.rounds}</b> rounds</span><span><b>${f.pub}</b> public</span><span><b>${f.priv}</b> private messages</span><span class="${f.betrayals ? 'red' : ''}"><b>${f.betrayals}</b> betrayal${f.betrayals === 1 ? '' : 's'}</span><span><b>${f.falls}</b> capital${f.falls === 1 ? '' : 's'} fell</span></div></div>
+      </div>
+      ${d && d.turningPoint ? `<div class="an-turn"><b>Turning point</b>${esc(d.turningPoint)}</div>` : ''}
+      <div class="db-grid">
+        <div class="db-card"><div class="an-sec">Momentum <small>territories held after each round</small></div>${momentumSvg()}${rivalryFacts()}</div>
+        <div class="db-card"><div class="an-sec">Who fought whom <small>hover a line for details</small></div>${relationsSvg()}</div>
+      </div>
+      ${moments.length ? `<div class="an-sec">Key moves <small>click one to replay it on the map</small></div><ol class="db-moments">${moments.map((m, i) => `<li data-act="replay" data-i="${i}" tabindex="0"><span class="an-r">R${m.round}</span><div><b>${esc(m.title)}</b> ${esc(m.text)}</div><span class="db-play">${icon('play')}</span></li>`).join('')}</ol>` : ''}
+      ${loading && !d ? `<div class="an-sec">Key moves <small>the analyst is choosing them</small></div>` : ''}
+      <div class="an-sec">How each ruler played</div>
+      <div class="an-players">${order.map(card).join('')}</div>
+      ${quotes.length ? `<div class="an-sec">${d ? 'Quotes worth remembering' : 'Whispers before the knife <small>private messages followed by an attack on the same ruler</small>'}</div><div class="an-quotes">${quotes.map(q => `<blockquote style="--c:${g.players[q.pid].color}"><p>“${esc(q.quote)}”</p><cite>${whoChip(q.pid)}${q.round ? ` · round ${q.round}` : ''}</cite>${q.context ? `<small>${esc(q.context)}</small>` : ''}</blockquote>`).join('')}</div>` : loading ? `<div class="an-sec">Quotes worth remembering</div>${skel(2)}` : ''}`;
+  }
+  function showDebrief() {
+    const g = App.g;
+    if (!g || !g.winner || App.background || !App.analysis) return;
+    if (Replay.on) stopReplay();
+    modal(`<div class="debrief" id="debrief">${debriefHtml()}</div>`, { cls: 'wide' });
+    bindMomentum($('#debrief'));
+  }
+  function renderAnalysis() {
+    const t = $('#analysis');
+    if (t) { t.hidden = !App.analysis; t.innerHTML = analysisTeaser(); }
+    const d = $('#debrief');
+    if (d) { d.innerHTML = debriefHtml(); bindMomentum(d); }
+  }
+
+  // ── replay: rewind the map to each key move, march the armies again, show the analyst's words and the quotes ──
+  const Replay = { id: 0, on: false, i: 0, list: [], label: '' };
+  function startReplay(i) {
+    const g = App.g;
+    if (!g || !g.winner || App.background) return;
+    const list = replayMoments();
+    if (!list.length) return;
+    closeModal(); closeSheet();
+    if (!Replay.on) Replay.label = $('#round-label').textContent;
+    Replay.on = true; Replay.list = list;
+    Replay.i = Math.max(0, Math.min(+i || 0, list.length - 1));
+    Clock.paused = false; syncPlayBtn(); setSpeed(1);
+    $('#stage').classList.add('replaying');
+    playStep(++Replay.id);
+  }
+  function stopReplay(quiet) {
+    Replay.id++;
+    if (!Replay.on) return;
+    Replay.on = false;
+    const hud = $('#replay'); if (hud) hud.remove();
+    $('#stage').classList.remove('replaying');
+    const mv = App.mv;
+    mv.clearArrows(); mv.clearBubbles(); mv.syncFromState();
+    if (!quiet) $('#round-label').textContent = Replay.label;
+  }
+  function replayHud(m, done) {
+    let hud = $('#replay');
+    if (!hud) { hud = document.createElement('div'); hud.id = 'replay'; hud.className = 'replay'; $('#stage').appendChild(hud); hud.addEventListener('click', onReplayClick); }
+    const n = Replay.list.length, g = App.g;
+    hud.innerHTML = `<div class="rp-card">
+      <div class="rp-top"><span class="rp-k">${icon('play')}Replay · key move ${Replay.i + 1} of ${n}</span><span class="rp-r">Round ${m.round}</span></div>
+      <div class="rp-title">${esc(m.title)}</div>
+      <div class="rp-text">${esc(m.text)}</div>
+      ${m.pids && m.pids.length ? `<div class="rp-who">${m.pids.map(whoChip).join('')}</div>` : ''}
+      <div class="rp-ctrl">
+        <button class="rp-btn" data-rp="prev" title="Previous key move" ${Replay.i ? '' : 'disabled'}>${icon('next')}</button>
+        <button class="rp-btn main" data-rp="pause" title="${Clock.paused ? 'Resume' : 'Pause'} (Space)">${icon(Clock.paused ? 'play' : 'pause')}</button>
+        <button class="rp-btn" data-rp="next" title="Next key move" ${Replay.i < n - 1 ? '' : 'disabled'}>${icon('next')}</button>
+        <div class="rp-dots">${Replay.list.map((x, k) => `<button data-rp="go" data-i="${k}" class="${k === Replay.i ? 'on' : k < Replay.i ? 'seen' : ''}" title="Round ${x.round}: ${esc(x.title)}"></button>`).join('')}</div>
+        <button class="ghost-btn small" data-rp="exit">${done ? 'Back to the analysis' : 'Exit replay'}</button>
+      </div>
+      <div class="rp-bar"><i></i></div></div>`;
+    hud.classList.toggle('done', !!done);
+  }
+  function onReplayClick(e) {
+    const b = e.target.closest('[data-rp]');
+    if (!b || b.disabled) return;
+    const k = b.dataset.rp;
+    if (k === 'pause') { togglePause(); return; }
+    if (k === 'exit') { stopReplay(); showDebrief(); return; }
+    if (k === 'prev') Replay.i = Math.max(0, Replay.i - 1);
+    if (k === 'next') Replay.i = Math.min(Replay.list.length - 1, Replay.i + 1);
+    if (k === 'go') Replay.i = +b.dataset.i;
+    Clock.paused = false; syncPlayBtn();
+    playStep(++Replay.id);
+  }
+  // scroll the war room to the round being replayed, so its messages sit next to the map
+  function feedToRound(r) {
+    const el = $$('#feed .f-round').find(d => d.textContent.trim() === 'Round ' + r);
+    const f = $('#feed');
+    if (el) f.scrollTo({ top: el.getBoundingClientRect().top - f.getBoundingClientRect().top + f.scrollTop - 6, behavior: 'smooth' });
+  }
+  function syncReplayBar() {
+    const bar = $('#replay .rp-bar i'); if (bar) bar.style.animationPlayState = Clock.paused ? 'paused' : 'running';
+    const b = $('#replay [data-rp="pause"]'); if (b) { b.innerHTML = icon(Clock.paused ? 'play' : 'pause'); b.title = (Clock.paused ? 'Resume' : 'Pause') + ' (Space)'; }
+  }
+  async function playStep(id) {
+    const g = App.g, mv = App.mv, m = Replay.list[Replay.i], c = g.chronicle[m.round - 1];
+    const live = () => id === Replay.id && Replay.on;
+    replayHud(m);
+    $('#round-label').textContent = 'Round ' + m.round;
+    caption('', '');
+    try {
+      if (!c || !c.before) return;
+      mv.clearArrows(); mv.clearBubbles(); mv.highlight(-1);
+      Object.assign(mv.view, { own: c.before.own.slice(), troops: c.before.troops.slice(), allied: c.before.allied, alive: c.before.alive });
+      feedToRound(m.round);
+      mv.wipes.clear();
+      await wait(900); if (!live()) return;
+      const march = c.events.find(e => e.type === 'march');
+      const moves = march ? march.moves : [];
+      const attacks = moves.filter(x => x.attack);
+      const focus = m.pids && m.pids.length ? attacks.filter(x => m.pids.includes(x.pid) || (m.tids || []).includes(x.to)) : attacks;
+      const shown = focus.length ? focus : attacks;
+      shown.forEach((x, k) => setTimeout(() => { if (live()) mv.arrow(x, g.players[x.pid].color, 450); }, k * 90 / Clock.speed));
+      (m.tids || []).forEach(t => mv.ring(t, '#FFE08A'));
+      await wait(1500 + shown.length * 60); if (!live()) return;
+      for (const x of moves) { mv.march(x, g.players[x.pid].color, 1000); mv.setTroops(x.from, mv.view.troops[x.from] - x.troops); }
+      await wait(1050); if (!live()) return;
+      mv.clearArrows();
+      const after = c.after;
+      for (let t = 0; t < after.own.length; t++) {
+        if (after.own[t] !== mv.view.own[t]) {
+          const src = moves.find(x => x.to === t && x.pid === after.own[t]);
+          mv.setOwner(t, after.own[t], src ? g.map.terr[src.from].c : null);
+        }
+        mv.setTroops(t, after.troops[t]);
+      }
+      Object.assign(mv.view, { allied: after.allied, alive: after.alive });
+      for (const e of c.events) {
+        if (e.type === 'battle' && (e.captured || (m.tids || []).includes(e.tid))) {
+          mv.burst(e.tid, e.winner >= 0 ? g.players[e.winner].color : '#e6d9bc', e.capital && e.captured);
+          if (focus.some(x => x.to === e.tid) || (m.tids || []).includes(e.tid)) mv.floater(e.tid, e.capital && e.captured ? 'CAPITAL TAKEN' : e.captured ? 'CAPTURED' : 'HELD', e.captured ? '#FFE08A' : '#BFE0FF');
+        }
+        if (e.type === 'betrayal') { mv.shakeIt(10); mv.ring(e.tid, '#FF5A66'); }
+        if (e.type === 'eliminated') mv.shakeIt(8);
+      }
+      // the words that went with it
+      const said = (m.quotes || []).slice(0, 3);
+      for (const [k, q] of said.entries()) { await wait(k ? 1300 : 500); if (!live()) return; mv.bubble(q.pid, q.quote, { ttl: 8000 }); }
+      const hold = Math.min(12000, 4800 + (m.title.length + m.text.length) * 40 + said.length * 900);
+      const bar = $('#replay .rp-bar i');
+      if (bar) { bar.style.animationDuration = (hold / Clock.speed) + 'ms'; bar.classList.add('go'); syncReplayBar(); }
+      await wait(hold); if (!live()) return;
+      if (Replay.i < Replay.list.length - 1) { Replay.i++; playStep(id); }
+      else replayHud(m, true);
+    } catch (e) {
+      if (!(e instanceof Cancel)) throw e;
+    }
   }
 
   // ───────────── human player ─────────────
@@ -889,8 +1275,8 @@
       else if (llms.length) {
         const rounds = st.rounds || 12;
         const est = llms.reduce((a, s) => { const [pi, po] = LLM.priceOf(LLM.parseRef(s.model).model); return a + rounds * (6000 * pi + 700 * po) / 1e6; }, 0);
-        txt = `About ${llms.length * rounds * 2} model calls, roughly $${est < 0.1 ? est.toFixed(3) : est.toFixed(2)} in total (estimate).`;
-      } else txt = 'Free: no API calls.';
+        txt = `About ${llms.length * rounds * 2} model calls, roughly $${est < 0.1 ? est.toFixed(3) : est.toFixed(2)} in total (estimate)${LLM.analystRef() ? ', plus one call for the post-game analysis' : ''}.`;
+      } else txt = LLM.analystRef() ? `No API calls during play. One call to ${prettyModel(LLM.analystRef())} analyzes the game at the end.` : 'Free: no API calls.';
       $('#setup-note', back).textContent = txt;
       $('#go', back).disabled = !!(bad.length || missing.length);
     };
@@ -931,10 +1317,12 @@
       ${order.map((id, i) => { const q = g.players[id]; const u = App.usage[id]; return `<tr><td>${i + 1}</td><td class="nm"><i style="--c:${q.color}"></i>${esc(q.name)} <small>${esc(subtitle(q))}</small></td><td>${lc[id]}</td><td>${tt[id]}</td><td>${q.stats.captures}</td><td>${q.stats.betrayals}</td>${anyLLM ? `<td>${u ? '$' + u.cost.toFixed(3) : '–'}</td>` : ''}<td style="color:${q.alive ? 'var(--green)' : 'var(--red)'}">${q.alive ? 'alive' : 'out R' + q.out.round}</td></tr>`; }).join('')}
       </tbody></table>
       ${awards.length ? `<div class="awards">${awards.join('')}</div>` : ''}
+      <section class="analysis" id="analysis" hidden></section>
       <div class="modal-actions" style="justify-content:center"><button class="ghost-btn" data-close>See the final map</button><button class="ghost-btn" id="v-new">${icon('plus')}<span>New battle</span></button><button class="primary-btn" id="v-again">${icon('refresh')}<span>Rematch</span></button></div>
     </div>`);
     $('#v-again').addEventListener('click', () => { closeModal(); startMatch(App.setup, {}); });
     $('#v-new').addEventListener('click', () => { closeModal(); showSetup(); });
+    renderAnalysis();
     confetti(g.players.map(x => x.color).concat(['#FFD66B', '#ffffff']));
   }
 
@@ -975,7 +1363,7 @@
     b.classList.toggle('paused', Clock.paused);
     b.title = Clock.paused ? 'Resume (Space)' : 'Pause (Space)';
   }
-  function togglePause() { Clock.paused = !Clock.paused; syncPlayBtn(); }
+  function togglePause() { Clock.paused = !Clock.paused; syncPlayBtn(); if (Replay.on) syncReplayBar(); }
   function hideHome() { $('#home').classList.add('gone'); App.homeOpen = false; App.mv.opts.interactive = true; }
   function showHome() {
     closeModal();
@@ -1004,6 +1392,9 @@
       else if (act === 'setup-me') showSetup('me');
       else if (act === 'help') showHelp();
       else if (act === 'home') showHome();
+      else if (act === 'debrief') showDebrief();
+      else if (act === 'replay') startReplay(a.dataset.i || 0);
+      else if (act === 'an-retry') startAnalysis(App.token);
     });
     $('#btn-play').addEventListener('click', togglePause);
     const pl = $('#players');
@@ -1019,7 +1410,8 @@
     }));
     document.addEventListener('keydown', e => {
       if (e.target.matches('input, textarea, select')) return;
-      if (e.key === 'Escape') { if ($('#modal-root').firstChild) closeModal(); else { $('#picker').hidden = true; App.mv.selected = -1; App.mv.targets = new Set(); } }
+      if (e.key === 'Escape') { if ($('#modal-root').firstChild) closeModal(); else if (Replay.on) { stopReplay(); showDebrief(); } else { $('#picker').hidden = true; App.mv.selected = -1; App.mv.targets = new Set(); } }
+      else if (e.key === 'Enter' && e.target.matches('[data-act][tabindex]')) e.target.dispatchEvent(new MouseEvent('click', { bubbles: true }));
       else if (e.key === ' ') { e.preventDefault(); togglePause(); }
       else if (e.key === '1' || e.key === '2' || e.key === '4') setSpeed(+e.key);
     });

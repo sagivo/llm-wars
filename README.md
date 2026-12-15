@@ -14,6 +14,15 @@ Every round has three beats:
 
 Land grows troops every round: +1 per territory, +2 for rich land (star), +3 for a capital (crown, which also defends with +3). **Take a rival's capital and you absorb its whole empire.** First to hold half the island wins; otherwise the most land after the last round wins. Attacking an ally is allowed, but it's announced to everyone as a **betrayal**. A private message followed by an attack on the same ruler is stamped "then attacked them".
 
+## After the game: the analysis
+
+When a game ends you get a debrief of how the rulers interacted and fought:
+
+- **Replay the key moves.** The map rewinds to each turning point, the armies march again, the commentary and that round's quotes play over it, and the war room scrolls to what everyone said that round. Pause, skip, or jump to any move.
+- **Momentum.** Territories held by each ruler, round by round, with betrayals, eliminations and the key moves marked.
+- **Who fought whom.** Alliances, attacks (sized by troops sent), betrayals and private-message traffic between every pair, plus the fiercest rivalry, longest alliance and most private talk.
+- **An AI analyst's write-up**, if you have any API key saved: a headline, the turning point, each ruler's strategy, best move, biggest mistake, whether its words matched its deeds and a grade, plus the most revealing quotes. It reads the whole record, including private messages, secret plans and reasoning. It uses one call to a strong model from the first provider you have a key for (Claude Sonnet 5.5 with an Anthropic key). Without a key, the replay and charts still work from the match record.
+
 ## Three ways to play
 
 - **Watch a battle.** An instant demo with five free bots: Diplomat, Warlord, Schemer, Opportunist and Turtle. A sixth personality, Wildcard, is available in setup.
@@ -28,7 +37,7 @@ Keys stay in your browser (localStorage). They are sent with each call, either d
 
 ```bash
 node server.mjs              # http://localhost:8787  (static site + /api/chat proxy)
-node test/engine.test.mjs    # 26 engine tests
+node test/engine.test.mjs    # 35 engine tests
 ```
 
 **Deploy:** Cloudflare Pages is connected to this repo and redeploys on every merge to `main` (other branches and PRs get preview URLs). There's no build step; `functions/api/chat.js` becomes the `/api/chat` proxy.
@@ -37,9 +46,9 @@ node test/engine.test.mjs    # 26 engine tests
 
 | Path | What it is |
 |---|---|
-| `js/engine.js` | Pure, deterministic rules: island generation (relaxed Voronoi cells with shared wiggly borders), combat, alliances, the bot AI, prompts, parsing and validation. No DOM, no network. |
+| `js/engine.js` | Pure, deterministic rules: island generation (relaxed Voronoi cells with shared wiggly borders), combat, alliances, the bot AI, prompts, parsing and validation, plus the per-round match record, key moments, rivalries and the analyst prompt. No DOM, no network. |
 | `js/render.js` | Canvas map: island, shallows and beaches, territory wipes, marching armies, arrows, bursts, envelopes, alliance chains, speech bubbles. |
-| `js/ui.js` | Match flow and pacing (a pausable game clock drives every animation), war-room feed, players panel, human play, setup, victory screen. |
+| `js/ui.js` | Match flow and pacing (a pausable game clock drives every animation), war-room feed, players panel, human play, setup, victory screen, post-game analysis and replay. |
 | `js/llm.js` | Provider table, direct and proxy transport, retries, cost estimates. |
 | `functions/api/chat.js` | Same-origin model proxy (Cloudflare Pages Function). |
 | `server.mjs` | Zero-dependency local server that mounts the same proxy. |

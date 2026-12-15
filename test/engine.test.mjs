@@ -226,5 +226,43 @@ check('start: win line is half the island', s0.winCount === Math.ceil(s0.map.ter
   check('determinism: same seed, same game', JSON.stringify(a.history) === JSON.stringify(b.history) && JSON.stringify(a.messages) === JSON.stringify(b.messages));
 }
 
+// ── post-game analysis
+{
+  const s = E.createGame({ seed: 9, players: bots(3) });
+  let firstThought = '';
+  while (!s.winner) {
+    E.beginRound(s);
+    const talks = {}; for (const p of s.players) if (p.alive) talks[p.id] = E.validateTalk(s, p.id, E.mockTalk(s, p.id));
+    E.applyTalk(s, talks);
+    const orders = {}, notes = {};
+    for (const p of s.players) if (p.alive) { const o = E.mockOrders(s, p.id); orders[p.id] = o.moves; notes[p.id] = { thought: p.id === 0 ? 'Secret reasoning ' + s.round : o.thought }; }
+    if (!firstThought) firstThought = notes[0].thought;
+    E.applyOrders(s, orders, notes);
+  }
+  const rounds = s.round - 1;
+  check('chronicle keeps one entry per round with results and land', s.chronicle.length === rounds && s.chronicle.every((c, i) => c.round === i + 1 && c.land && c.events.some(e => e.type === 'march')));
+  const pr = E.buildAnalysisPrompt(s);
+  const pub = s.messages.find(m => m.to < 0);
+  check('analysis prompt has every round, messages, private reasoning, standings and the JSON shape',
+    pr.user.includes(`=== ROUND ${rounds} ===`) && pr.user.includes(pub.text) && pr.user.includes(firstThought) && /FINAL STANDINGS/.test(pr.user) && /"quotes"/.test(pr.user) && /"moments"/.test(pr.user) && /JSON/.test(pr.system));
+  const a = E.parseAnalysis(s, {
+    headline: 'A tale', summary: 'Things happened.', turningPoint: 'Round 3.',
+    players: [{ player: 'P2', style: 'Brute', strategy: 'Hit hard.', grade: 'b+' }, { player: 'Aurora', grade: 'Z' }, { player: 'P9' }, { player: 'P2' }],
+    moments: [{ round: 5, title: 'Late', text: 'b' }, { round: 2, text: 'a' }, { text: '' }],
+    quotes: [{ player: 'P3', round: '4', quote: '"Trust me."', context: 'They did not.' }, { player: 'nobody', quote: 'x' }],
+  });
+  check('analysis reply is normalized: players resolved and deduped, grades checked, moments sorted, quotes cleaned',
+    a.players.length === 2 && a.players[0].pid === 0 && a.players[0].grade === '' && a.players[1].grade === 'B+'
+    && a.moments.map(m => m.round).join() === '2,5' && a.quotes.length === 1 && a.quotes[0].quote === 'Trust me.' && a.quotes[0].round === 4 && a.quotes[0].pid === 2);
+  let threw = false; try { E.parseAnalysis(s, {}); } catch { threw = true; }
+  check('an empty analysis reply is an error', threw);
+  check('chronicle snapshots the map before and after each round', s.chronicle.every((c, i) => c.before && c.after && (i === 0 || JSON.stringify(c.before.own) === JSON.stringify(s.chronicle[i - 1].after.own))) && JSON.stringify(s.chronicle[s.chronicle.length - 1].after.own) === JSON.stringify(s.own));
+  const km = E.keyMoments(s);
+  check('key moments: one per round, in order, ending with the victory', km.length >= 1 && km.every((m, i) => i === 0 || m.round >= km[i - 1].round) && km[km.length - 1].kind === 'victory' && km.every(m => m.title && m.tids.length) && new Set(km.map(m => m.round)).size === km.length);
+  const rel = E.relations(s);
+  const sentPairs = s.messages.filter(m => m.to >= 0).length;
+  check('relations cover every pair and count every private message', rel.length === 3 && rel.reduce((x, r) => x + r.whispers[0] + r.whispers[1], 0) === sentPairs);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

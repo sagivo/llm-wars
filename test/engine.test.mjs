@@ -236,6 +236,56 @@ check('start: capitals hold 6 soldiers behind a level 1 fort, every ruler has 5 
   check('simultaneous betrayal: both attacks break the pact, independently of seat order', s.players.every(p => p.stats.betrayals === 1 && p.stats.betrayed === 1) && !s.allied[0][1] && E.relations(s)[0].betrayals.join() === '1,1');
 }
 
+// ── Pact vaults, for matches that start with at least three players
+{
+  const s = E.createGame({ seed: 7, players: bots(4) });
+  E.beginRound(s);
+  const proposal = E.validateTalk(s, 0, { ally:['P2', 'P3'] });
+  E.applyTalk(s, { 0:proposal, 1:{ally:[0]}, 2:{ally:[0]} });
+  check('one ally slot: another offer cannot join or hijack a mutual pact', s.vaults.length === 1 && s.allied[0][1] && !s.allied[0][2] && !s.proposals[2].length);
+  const gold = s.players[0].gold;
+  E.applyOrders(s, {});
+  check('vault: first deposit is locked, not spendable treasury gold', s.players[0].gold === gold && s.vaults[0].gold === 4);
+  E.beginRound(s);
+  const before = s.players[0].gold;
+  const split = E.applyTalk(s, { 0:{break:[1],ally:[2]}, 1:{break:[0]}, 2:{ally:[0]} });
+  check('vault: an open split pays once before orders and frees the slot', split.filter(e=>e.type==='vault').length === 1 && s.players[0].gold === before+2 && s.vaults.length === 1 && s.vaults[0].gold === 4 && s.allied[0][2]);
+  E.applyOrders(s, {}); E.beginRound(s); E.applyTalk(s, {}); E.applyOrders(s, {});
+  E.beginRound(s); E.applyTalk(s, {});
+  const pair = [s.players[0],s.players[2]], funds = pair.map(p=>p.gold);
+  E.applyOrders(s, {});
+  check('vault: three loyal rounds pay six each and unwind the alliance', !s.allied[0][2] && !s.vaults.length && pair.every((p,i)=>p.gold===funds[i]+6) && s.chronicle[1].vaults[0].gold===4);
+}
+for (const [reason, sent, counter, recipient] of [['heist',7,0,0], ['foiled',2,0,1], ['burned',7,3,-1]]) {
+  const s = board(); const [a,b] = chain(s);
+  s.own[a]=0; s.troops[a]=7; s.own[b]=1; s.troops[b]=4;
+  E.applyTalk(s, { 0:{ally:[1]}, 1:{ally:[0]} });
+  const onAir = B.begin(s, { own:s.own.slice(), troops:s.troops.slice(), fort:s.fort.slice() });
+  const events = E.applyOrders(s, { 0:[{from:a,to:b,troops:sent}], 1:[{from:b,to:a,troops:counter}] });
+  const payout = events.find(e=>e.type==='vault');
+  check(`vault ${reason}: the payout is not revealed early`, onAir.vaults.length === 1 && onAir.players.every(p=>p.gold===E.START_GOLD));
+  B.reveal(onAir,payout);
+  check(`vault ${reason}: only an actual capture pays a traitor, a double cross burns the pot`, payout.reason === reason && !s.vaults.length && !onAir.vaults.length && s.players.every(p=>p.gold===E.START_GOLD+(p.id===recipient?4:0) && onAir.players[p.id].gold===p.gold));
+}
+{
+  const tape = require('../js/houses.js'), sheet = require('../js/director.js');
+  const s = E.createGame({ ...tape, players:tape.names.map((name,house)=>({ name, house, kind:'llm', model:tape.model })) });
+  const forks = [], responses = [];
+  for (const [i, turn] of tape.rounds.entries()) {
+    E.beginRound(s);
+    const events = E.applyTalk(s, turn.talk);
+    for (const [pid,n] of sheet[i].voices) responses.push(events.filter(e=>e.pid===pid && e.text)[n]);
+    const before = B.fork(s);
+    E.applyOrders(s, turn.orders);
+    const snapshot = JSON.stringify(s);
+    forks.push(B.turningMove(before, turn.orders, s));
+    if (snapshot !== JSON.stringify(s)) throw Error('The analyst changed the actual match');
+  }
+  check('Four Crowns: all eight exchanges come from the participant messages', responses.length===16 && responses.every(m=>m.text));
+  check('Four Crowns: guarding the capital instead of the Beacon saves Sol in round six', !s.chronicle[5].after.alive[3] && forks[5].id===3 && forks[5].after.alive[3]);
+  check('Four Crowns: the final order flips the winner while the original score stands', E.gloryOf(s).join() === '7,14,2,3' && s.winner.pid===1 && forks[7].winner===2 && forks[7].glory.join()==='7,7,9,3');
+}
+
 // ── diplomacy
 {
   const s = E.createGame({ seed: 3, players: bots(3) });

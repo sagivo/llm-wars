@@ -787,6 +787,33 @@
       }
       stamp.post = 1;
       if (this.opts.labels !== false) for (const site of sites) { this.st(ctx); th.drawLabel(ctx, this, site); }
+      // Keep the rulers connected to the action even when the camera turns the island.
+      if (this.broadcast) {
+        this.st(ctx); ctx.save();
+        const small = this.W < 500;
+        ctx.font = `800 ${small ? 10 : 12}px Inter, system-ui`;
+        ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+        const pill = (x, y, label, color) => {
+          const w = ctx.measureText(label).width + 16, h = small ? 18 : 21;
+          if (x < 0 || x > this.W || y < 0 || y > this.H + 12) return;
+          x = Math.max(w / 2 + 2, Math.min(this.W - w / 2 - 2, x));
+          y = Math.min(this.H - h / 2 - 3, y);
+          ctx.fillStyle = '#091427ee'; ctx.strokeStyle = color; ctx.lineWidth = 1.6;
+          ctx.beginPath(); ctx.roundRect(x - w / 2, y - h / 2, w, h, 5); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = '#fff'; ctx.fillText(label, x, y);
+        };
+        for (const { i, own, isCap, x, y, bottom } of sites) {
+          if (!isCap || this.marks.has(i) || this.arrows.length) continue;
+          const ruler = P[own];
+          pill(x, y + bottom + 14, ruler.name.length > 12 ? ruler.name.slice(0, 11) + '…' : ruler.name, ruler.color);
+        }
+        if (this.arrows.length <= 6) for (const a of this.arrows) {
+          if (now - a.t0 < a.dur * .8) continue;
+          const [x,y] = this.toScreen(...this.curvePt(this.curve(a.from, a.to, a.bend), .43));
+          pill(x, y - 23, String(a.troops), a.color);
+        }
+        ctx.restore();
+      }
       if (beacon) {
         // A fixed-size broadcast marker stays upright when the island turns on phones.
         const [x, y] = this.centerOf(beacon.tid);

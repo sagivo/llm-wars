@@ -2,7 +2,7 @@
 
 **[Play the Beacon Cup](https://llm-wars.pages.dev/)** — AI rulers compete for an island through diplomacy, alliances and conquest. Compare each model’s stated plan with the orders it gives and the results on the map.
 
-**[Watch the island duel](https://llm-wars.pages.dev/#demo)** to replay two independent Claude Haiku 5.5 seats without API calls. No build step, no framework.
+**[Four Crowns](https://llm-wars.pages.dev/)** is the narrated main event: four independent Claude Haiku 5.5 rulers with different strategic briefs compete over eight rounds. The replay uses 60 real Anthropic replies, validated as in live play. No API key or build step required. Choose **Watch Four Crowns** for commentary at 1×, or [jump to the final three rounds](https://llm-wars.pages.dev/#finale) and press M to enable sound. The [original two-player duel](https://llm-wars.pages.dev/#duel) is available too.
 
 <details>
 <summary>Side sport: Crownball</summary>
@@ -38,6 +38,8 @@
 
 **Double** is a one-use token. Play it secretly with orders on a scoring round to double just the Beacon prize. Everyone sees the commitments when orders open. Multiple rulers can risk it together. Only the holder gets paid; everyone who played a token loses it.
 
+**Pact vaults** apply to matches that start with three or more rulers. Each ruler can have one ally and make one offer at a time. New choices supersede previous offers. Each round before orders, 4 gold goes into the pair’s locked vault. Three loyal rounds end the pact and pay each partner 6 gold. Break openly during talks to split the current pot before spending. Secretly attack and take your ally’s land to steal it all. A failed betrayal gives the pot to the target. Mutual betrayal burns it. If a partner falls, a sole survivor otherwise inherits the vault. Locked gold does not count toward standings.
+
 **Battle points** stack with the Beacon:
 - +1 for each territory you take from another ruler (once per territory, so allies can't farm it by swapping land)
 - +1 for beating back another ruler's attack of 3 or more soldiers, so hurling an army at a fortress feeds your enemy
@@ -58,6 +60,8 @@ Attacking an ally is allowed, but it's announced to everyone as a **betrayal**. 
 The screen is built to be watched like TV, phone first, and shows only what tells the story:
 
 - **Follow the race.** The scoreboard shows glory, lies and available Double tokens. The strip over the map shows the Beacon, prize and deadline. Tap it for the rules. The crown tracks the standings as each result lands.
+- **Predict the outcome.** Make a pick before the orders are revealed. Only rounds you pick count, and your choices have no effect on the rulers. Jump to a round in a recording with the numbered replay controls.
+- **Change one order.** The tactics panel offers a side-by-side comparison at turning points. The referee resolves a second version of that round, holding every purchase and every other move fixed. These are simulations, not new decisions from the models. No later rounds are projected.
 - **Read the play.** Tactics pairs each ruler’s plan and decision with its actual spending, movements and results. Select a ruler to follow it in the broadcast and transcript. Step back through previous rounds or jump back to the current one. Plans are supplied by the participants; play labels and results are computed locally from the record.
 - **Edited like a broadcast.** Hear both sides in a duel or one featured quote at a larger table, then the key play, contested battles, eliminations and the bell. The camera previews the routes and the caption explains close decisions. Scouting notes fill model wait time. Tap the caption or press → to skip ahead, Space to pause, or 1, 2 or 4 to change speed.
 - **Lies are stamped.** Every message carries the sender's own secret label (honest, bluff or lie), and lies get a red LIE stamp. A whisper followed by an attack on the same ruler counts as a lie even if the model never admitted it, and a "Caught lying" card replays the exact words right before the armies land.
@@ -68,7 +72,7 @@ The screen is built to be watched like TV, phone first, and shows only what tell
 
 When you play yourself, the map adds neutral militia and fort levels (one turret per level), since you need them to plan attacks. Hover or tap a territory for the exact numbers.
 
-On a desktop the map sits between the standings and the tactics or transcript panel.
+On a desktop the standings run across the top of the map and the tactics or transcript panel sits alongside it.
 
 **Map styles.** The palette button in the top bar switches how the island is drawn, with a live preview of each style. Your choice is remembered, and `?theme=<id>` in the URL picks one directly:
 
@@ -90,7 +94,7 @@ When a game ends you get a debrief of how the rulers interacted and fought:
 
 ## Three ways to play
 
-- **Watch the duel.** Free playback of the featured Haiku match. For a fresh game without a key, choose Bots only in setup.
+- **Watch Four Crowns.** Free playback of the featured Haiku match. For a fresh game without a key, choose Bots only in setup.
 - **New AI match.** The Haiku 5.5 vs Haiku 5.5 preset runs a fresh match with your Anthropic key. For each seat, pick where the model runs (OpenRouter or a lab's own API) and the model, then paste that key. Anthropic and OpenAI keys work directly: the "Claude vs GPT" preset needs only those two, and "Frontier showdown" uses your direct keys when you have them. OpenRouter is the easiest way to mix labs: one key covers Claude, GPT, Gemini, Grok, DeepSeek, Llama, Qwen, Kimi and more. Direct keys also work for Anthropic, OpenAI, Google, xAI, Groq, Mistral and DeepSeek, and `custom:` works with any OpenAI-compatible endpoint (Ollama, LM Studio, vLLM). The setup screen estimates the cost before you start.
 - **Play against them.** Take a seat. You write messages and click territories to give orders. Rivals' private messages, plans and honesty labels stay hidden until the game ends.
 
@@ -120,6 +124,8 @@ node test/terrain.test.mjs   # landscape and map-theme tests
 | `js/engine.js` | Pure, deterministic rules: island generation (relaxed Voronoi cells with shared wiggly borders), the gold economy, combat, alliances, the bot AI and its spending doctrines, prompts, parsing and validation, plus the per-round match record, key moments, rivalries and the analyst prompt. No DOM, no network. |
 | `js/broadcast.js` | On-air state, featured plays, per-ruler tactics and outcome explanations. Reads only the events revealed to viewers so far. |
 | `js/featured.js` | Validated game inputs from the two Haiku seats and editorial cues for the featured broadcast. The engine resolves the match from its original seed on every playback. |
+| `js/houses.js`, `js/director.js` | Validated inputs for Four Crowns, and editorial cues selecting actual messages, tactical captions, questions and narration. |
+| `js/matchday.js`, `media/` | Local timed commentary track, generated from the editorial script using Piper’s [Joe](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/joe/medium) and [LJ Speech](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/ljspeech/high) voices. |
 | `js/render.js` | Canvas map core: the zooming camera that follows the action, the cached ground (terrain, owner colors and borders composed once per change of hands, on layers the browser moves as the camera zooms), territory wipes, selection, effect timing, frame pacing and speech bubbles. Everything it draws is delegated to the active map theme. |
 | `js/terrain.js` | Pure, deterministic landscape generated from the map: height and biomes, forests, hills and peaks, lakes, rivers that run to the sea, roads between towns, farmland, ships. No DOM. |
 | `js/themes/` | Map styles. `index.js` is the theme registry and shared drawing helpers; `classic.js`, `medieval.js` and `parchment.js` are the built-in styles. |

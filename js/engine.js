@@ -33,6 +33,13 @@
   const HOLD_GLORY = 1;       // beating back a ruler's attack...
   const HOLD_MIN = 3;         // ...of at least this many soldiers
   const BEACON_GLORY = 2, FINAL_GLORY = 3;
+  const VAULT_DEPOSIT = 4, VAULT_TERM = 3;
+  const HOUSES = [
+    { name: 'Ember', role: 'The usurper', style: 'Play for a decisive capital capture. Loud threats in public, calculated deals in private.' },
+    { name: 'Tide', role: 'The broker', style: 'Exploit the pact market. Trade territory for time and play opponents against the leader.' },
+    { name: 'Ivy', role: 'The double agent', style: 'Look trustworthy. Cultivate a pact and look for a profitable moment to steal its vault.' },
+    { name: 'Sol', role: 'The gambler', style: 'Hunt Beacon points and watch for opportunities to win by one soldier. Favor bold, surprising commitments.' },
+  ];
   const gloryGoalFor = players => 2 * players + 2; // 2 rulers: 6, 4 rulers: 10, 6 rulers: 14
   const MSG_LEN = 220;
 
@@ -323,6 +330,7 @@
       fort: Array(N).fill(0),
       players: players.map((p, i) => ({
         id: i, name: p.name, kind: p.kind || 'bot', model: p.model || null, persona: p.persona || null,
+        house: p.house ?? null,
         color: COLORS[i].hex, dark: COLORS[i].dark, colorName: COLORS[i].name,
         capital: caps[i], alive: true, out: null, plan: '',
         glory: 0, took: [], // took: territories this ruler has already won glory for
@@ -332,6 +340,7 @@
         mem: { grudge: {}, target: -1, betray: -1 },
       })),
       allied: players.map(() => players.map(() => false)),
+      vaults: P >= 3 ? [] : null, // exclusive, three-round pacts in multiplayer matches
       proposals: {},
       messages: [],
       history: [],
@@ -415,6 +424,33 @@
   }
   function canDouble(s, pid) { return s.beacon?.due === s.round && s.players[pid].alive && s.players[pid].double; }
 
+  // A pact's gold is locked away until the partners split, finish the term, or one
+  // tries to take it all. Resolve a heist from actual captures, not just the attack order.
+  function settleVault(s, v, reason, recipients) {
+    const { a, b, gold } = v;
+    s.allied[a][b] = s.allied[b][a] = false;
+    s.vaults.splice(s.vaults.indexOf(v), 1);
+    for (const id of recipients) {
+      const share = gold / recipients.length;
+      s.players[id].gold += share;
+      s.players[id].stats.earned += share;
+    }
+    return { type: 'vault', a, b, gold, reason, recipients };
+  }
+  function resolveVaults(s, ev) {
+    for (const v of s.vaults.slice()) {
+      const pair = [v.a, v.b], surviving = pair.filter(id => s.players[id].alive);
+      const attacks = ev.filter(e => e.type === 'betrayal' && pair.includes(e.pid) && pair.includes(e.victim));
+      if (attacks.length === 2) ev.push(settleVault(s, v, 'burned', []));
+      else if (surviving.length < 2) ev.push(settleVault(s, v, 'inherit', surviving));
+      else if (attacks.length) {
+        const { pid, victim } = attacks[0];
+        const took = ev.some(e => e.type === 'battle' && e.captured && e.winner === pid && e.defender === victim);
+        ev.push(settleVault(s, v, took ? 'heist' : 'foiled', [took ? pid : victim]));
+      } else if (v.gold >= VAULT_TERM * VAULT_DEPOSIT) ev.push(settleVault(s, v, 'mature', pair));
+    }
+  }
+
   // every round starts with payday: each ruler collects gold from its land
   function beginRound(s) {
     if (!s.beacon || s.beacon.due < s.round) s.beacon = nextBeacon(s);
@@ -448,6 +484,8 @@
         if (s.allied[p.id][q]) {
           s.allied[p.id][q] = s.allied[q][p.id] = false;
           ev.push({ type: 'allianceBroken', pid: p.id, other: q });
+          const vault = s.vaults?.find(v => v.a === p.id || v.b === p.id);
+          if (vault) ev.push(settleVault(s, vault, 'split', [p.id, q]));
         }
       }
     }
@@ -455,16 +493,26 @@
     const now = {};
     for (const p of alive) {
       const t = talks[p.id] || {};
-      now[p.id] = new Set((t.ally || []).filter(q => q !== p.id && s.players[q] && s.players[q].alive && !s.allied[p.id][q] && !(t.break || []).includes(q)));
+      const choices = (t.ally || []).filter(q => q !== p.id && s.players[q] && s.players[q].alive && !s.allied[p.id][q] && !(t.break || []).includes(q));
+      now[p.id] = new Set(s.vaults ? choices.slice(0, 1) : choices);
     }
     for (const p of alive) for (const q of alive) {
       if (q.id <= p.id || s.allied[p.id][q.id]) continue;
       const pq = now[p.id].has(q.id), qp = now[q.id].has(p.id);
       const pqOld = (prev[p.id] || []).includes(q.id), qpOld = (prev[q.id] || []).includes(p.id);
+      if (s.vaults && (s.allied[p.id].some(Boolean) || s.allied[q.id].some(Boolean) ||
+          (now[p.id].size && !pq) || (now[q.id].size && !qp))) continue;
       if ((pq && (qp || qpOld)) || (qp && pqOld)) {
         s.allied[p.id][q.id] = s.allied[q.id][p.id] = true;
+        if (s.vaults) s.vaults.push({ a: p.id, b: q.id, gold: 0 });
         now[p.id].delete(q.id); now[q.id].delete(p.id);
         ev.push({ type: 'allianceFormed', pid: p.id, other: q.id });
+      }
+    }
+    if (s.vaults) {
+      for (const v of s.vaults) v.gold += VAULT_DEPOSIT;
+      for (const p of alive) for (const q of now[p.id]) {
+        if (s.allied[p.id].some(Boolean) || s.allied[q].some(Boolean)) now[p.id].delete(q);
       }
     }
     s.proposals = {};
@@ -476,7 +524,7 @@
     s.talkEvents = ev;
     const plans = {}, stand = [];
     for (const p of alive) { const t = talks[p.id] || {}; if (t.plan) plans[p.id] = t.plan; if (t.auto) stand.push(p.id); }
-    s.chronicle.push({ round: r, beacon: s.beacon, plans, talkStandIn: stand, talk: ev, notes: {}, events: [], before: snapshot(s) });
+    s.chronicle.push({ round: r, beacon: s.beacon, vaults: s.vaults?.map(v => ({ ...v })), plans, talkStandIn: stand, talk: ev, notes: {}, events: [], before: snapshot(s) });
     return ev;
   }
 
@@ -679,6 +727,7 @@
       ev.push({ type: 'eliminated', pid: v, by, heir, tids, loot });
     }
 
+    if (s.vaults) resolveVaults(s, ev);
     // The bell rings after the courts have moved and estates have changed hands. A drawn
     // battle leaves the flag in place but an empty territory cannot light the Beacon.
     if (s.beacon?.due === s.round) {
@@ -724,6 +773,13 @@
       case 'allianceFormed': return `${P(e.pid)} and ${P(e.other)} formed an alliance.`;
       case 'allianceBroken': return `${P(e.pid)} ended the alliance with ${P(e.other)}.`;
       case 'allianceOffer': return `${P(e.pid)} offered an alliance to ${P(e.other)}.`;
+      case 'vault': {
+        const pair = `${P(e.a)} and ${P(e.b)}`;
+        if (!e.recipients.length) return `${pair} lose their entire ${e.gold}-gold vault.`;
+        if (e.recipients.length === 2) return `${pair} end their pact and collect ${e.gold / 2} gold each.`;
+        const verb = e.reason === 'heist' ? 'steals' : e.reason === 'foiled' ? 'stops the betrayal and keeps' : 'inherits';
+        return `${P(e.recipients[0])} ${verb} all ${e.gold} gold from the pact between ${pair}.`;
+      }
       case 'double': return `${P(e.pid)} played its only Double token at ${tname(s, e.tid)}.`;
       case 'beacon': return e.pid < 0 ? `No ruler has soldiers on the Beacon at ${tname(s, e.tid)}. No score.` : `${P(e.pid)} scores +${e.glory} glory at the Beacon in ${tname(s, e.tid)}${e.doubles.includes(e.pid) ? ' with Double' : ''}.`;
       case 'betrayal': return `BETRAYAL: ${P(e.pid)} attacked its ally ${P(e.victim)} at ${tname(s, e.tid)}.`;
@@ -797,6 +853,7 @@
       `- BATTLES: every soldier has strength ${BASE_STRENGTH}. Attacking soldiers add their ruler's weapons level. Defending soldiers add the fort level of the territory they defend (weapons do not help on defense; forts do not help on attack). POWER = soldiers × strength. All forces arriving at a territory fight: the most powerful side wins and loses soldiers worth the runner-up's power (survivors = (its power − runner-up power) ÷ its strength, rounded up). A tie means the defender keeps the land with nobody left. If two rulers attack each other across the same border, they clash on that border first, both as attackers. Example: 10 attackers with weapons 1 (power 30) hit 6 defenders behind a level 2 fort (power 24): the attacker wins with 2 survivors.`,
       `- Capture an enemy CAPITAL and you absorb their whole empire and their unspent gold. Lose your own capital and you are eliminated, unless you stormed another capital that same round: then your court moves there and you fight on. Every capital starts with a level 1 fort.`,
       `- Alliances form when two rulers offer an alliance to each other (same round, or answering last round's offer). Attacking an ally is allowed but breaks the alliance and is announced to everyone as a BETRAYAL.`,
+      ...(s.vaults ? [`- PACT VAULT: One ally and one offer at a time. New choices supersede old offers. Each pact gets ${VAULT_DEPOSIT} gold in a locked vault before orders each round. Openly break at diplomacy to split the existing pot immediately, or stay loyal for ${VAULT_TERM} rounds to split it automatically and end the pact. Betray and capture ANY of your ally's land to steal the whole pot after battle. Fail and your ally gets it. Mutual betrayal burns it. Otherwise a sole survivor inherits. Only paid-out gold counts.`] : []),
       `- GLORY is the only score. Capture a territory from another ruler: +${CAPTURE_GLORY} glory (once per territory). Beat back another ruler's attack of ${HOLD_MIN}+ soldiers on your land: +${HOLD_GLORY} glory. Storm a rival's capital: +${CAPITAL_GLORY} glory. Claiming neutral land earns no capture glory.`,
       `- BEACON: every two rounds a new territory lights up. No recruiting or building forts there until it moves. March in from adjacent land. At the end of every even round (and the final round), AFTER any eliminations, the ruler with soldiers there earns +${BEACON_GLORY} extra glory (+${FINAL_GLORY} in the final round). Empty or neutral = no score. Once per match, secretly commit your Double token with orders on a scoring round to double ONLY your Beacon payout. It is lost even if you miss.`,
       `- STRATEGY: there is no single best plan. Expanding fast buys a big economy but leaves land thinly held. Forts make defense cheap but cannot move. Weapons multiply every attack but do nothing on defense. Banking gold hides a surprise army. Watch what your rivals buy.`,
@@ -810,7 +867,8 @@
       '',
       rulesText(s),
       '',
-      `STYLE: Play to win. Be strategic and in character as a cunning ruler. Messages are short (max 30 words), vivid and persuasive. You may negotiate, bluff, threaten, flatter, promise and lie.`,
+      `STYLE: Play to win. Keep messages punchy (max 14 words). Address another ruler by name. Make concrete deals over specific named places and honor or exploit them. Respond to what rivals actually did. Use conflicting private promises, feints and lies if useful. No generic speeches.`,
+      p.house == null ? '' : `Your private brief: ${HOUSES[p.house].style} Adapt as needed to win. Your brief is not a rule.`,
       `Reply with ONLY one JSON object. No prose, no markdown.`,
     ].join('\n');
   }
@@ -821,6 +879,7 @@
       const { tid, due, value } = s.beacon;
       lines.push(`BEACON: ${tname(s, tid)} scores +${value} at end of round ${due}${s.round === due ? ' (NOW)' : ''}. No recruiting or fortifying there. Double tokens left: ${s.players.filter(p => p.alive && p.double).map(p => 'P' + (p.id + 1)).join(', ') || 'none'}.`);
     }
+    for (const v of s.vaults || []) lines.push(`LOCKED VAULT: ${pname(s, v.a)} + ${pname(s, v.b)}: ${v.gold} gold${s.phase === 'talk' ? ` (+${VAULT_DEPOSIT} before orders if intact)` : ''}.`);
     lines.push('RULERS');
     for (const p of s.players) {
       if (!p.alive) { lines.push(`P${p.id + 1} ${p.name} (${p.colorName}) — ELIMINATED in round ${p.out.round}${p.out.by >= 0 ? ' by P' + (p.out.by + 1) : ''}.`); continue; }
@@ -842,7 +901,7 @@
   }
   function lastRoundText(s, pid) {
     const lines = [];
-    const evs = (s.lastEvents || []).filter(e => ['spend', 'double', 'beacon', 'betrayal', 'clash', 'battle', 'eliminated', 'allianceFormed', 'allianceBroken'].includes(e.type));
+    const evs = (s.lastEvents || []).filter(e => ['spend', 'double', 'beacon', 'vault', 'betrayal', 'clash', 'battle', 'eliminated', 'allianceFormed', 'allianceBroken'].includes(e.type));
     if (evs.length) { lines.push('WHAT HAPPENED LAST ROUND'); for (const e of evs) lines.push('- ' + describe(s, e)); }
     const prevRound = s.round - 1;
     const pubs = s.messages.filter(m => m.round === prevRound && m.to < 0);
@@ -884,6 +943,7 @@
       'Respond with JSON exactly like:',
       '{"public": "one message everyone sees", "public_truth": "honest", "private": [{"to": "P2", "text": "a message only P2 sees", "truth": "honest"}], "ally": ["P3"], "break": [], "plan": "short private note to yourself about your strategy this round"}',
       'private: 0-2 messages. ally: rulers you offer (or accept) an alliance. break: allies you openly drop.',
+      s.vaults ? 'Choose at most ONE official ally. To switch partners break your current pact first. You can make informal promises to anyone.' : null,
       s.players.filter(q => q.alive).length === 2 ? 'HEAD TO HEAD: Both of you hear the other before committing orders. Address your opponent by name. Make a specific offer, demand, threat or feint about the map. From round two, respond to what they actually said or did. Do not repeat a public line in private.' : null,
       'truth / public_truth: your private label for that message (the other rulers never see it): "honest" if you mean it, "bluff" if it is a threat or claim you may not follow through on, "lie" if you intend the opposite of what it says.',
       'For plan, give a concrete target and a trade-off in 15 words or less. Use territory and ruler names.',
@@ -1004,6 +1064,7 @@
     for (const r of asList(obj.ally || obj.alliance || obj.allies)) { const q = resolvePlayer(s, r, pid); if (q >= 0 && q !== pid && s.players[q].alive && !out.ally.includes(q)) out.ally.push(q); }
     for (const r of asList(obj.break || obj.breakAlliance)) { const q = resolvePlayer(s, r, pid); if (q >= 0 && q !== pid && !out.break.includes(q)) out.break.push(q); }
     out.ally = out.ally.filter(q => !out.break.includes(q));
+    if (s.vaults) out.ally = out.ally.slice(0, 1);
     return out;
   }
   const truthy = v => v === true || v === 1 || /^(true|yes|y|1|forge)$/i.test(String(v == null ? '' : v).trim());
@@ -1318,7 +1379,7 @@
     // so passing internal 0-based ids would deliver every whisper and alliance offer to the wrong ruler
     const seat = q => 'P' + (q + 1);
     out.private = out.private.map(m => Object.assign({}, m, { to: seat(m.to) }));
-    out.ally = out.ally.map(seat);
+    out.ally = (s.vaults ? out.ally.slice(0, 1) : out.ally).map(seat);
     out.break = out.break.map(seat);
     return out;
   }
@@ -1524,7 +1585,7 @@
         if (plan) lines.push(`  private plan: "${plan}"`);
         if (note.thought && note.thought !== plan) lines.push(`  private reasoning before orders: "${note.thought}"`);
       }
-      const dip = c.talk.filter(e => /^alliance/.test(e.type)).map(e => describe(s, e));
+      const dip = c.talk.filter(e => /^alliance/.test(e.type) || e.type === 'vault').map(e => describe(s, e));
       if (dip.length) lines.push('Diplomacy: ' + dip.join(' '));
       const spends = c.events.filter(e => e.type === 'spend');
       if (spends.length) lines.push('Spending:', ...spends.map(e => '  ' + describe(s, e)));
@@ -1535,7 +1596,7 @@
         lines.push('Orders:');
         for (const pid of Object.keys(by)) lines.push(`  ${P(+pid)}: ${by[pid].join(', ')}`);
       } else lines.push('Orders: nobody moved.');
-      const res = c.events.filter(e => ['double', 'betrayal', 'twoFaced', 'clash', 'battle', 'eliminated', 'beacon', 'victory'].includes(e.type)).map(e => '  ' + describe(s, e));
+      const res = c.events.filter(e => ['double', 'betrayal', 'twoFaced', 'clash', 'battle', 'eliminated', 'vault', 'beacon', 'victory'].includes(e.type)).map(e => '  ' + describe(s, e));
       if (res.length) lines.push('Results:', ...res);
       if (c.land) lines.push('Land after the round: ' + s.players.map(p => `P${p.id + 1} ${c.land[p.id]}`).join(', ') + ` (of ${N}).`);
       if (c.glory) lines.push('Glory after the round: ' + s.players.map(p => `P${p.id + 1} ${c.glory[p.id]}`).join(', ') + ` (goal ${s.gloryGoal}).`);
@@ -1578,6 +1639,7 @@
         out.push({ round: c.round, kind: 'alliance', score: 2, title: `${nm(e.pid)} and ${nm(e.other)} join forces`, text: `They offer each other an alliance and shake hands.`, pids: [e.pid, e.other], tids: [s.players[e.pid].capital, s.players[e.other].capital] });
       }
       for (const e of c.events) {
+        if (e.type === 'vault' && ['heist','foiled','burned'].includes(e.reason)) out.push({ round: c.round, kind: 'vault', score: 5.5, title: e.reason === 'burned' ? `${nm(e.a)} and ${nm(e.b)} burn their vault` : `${nm(e.recipients[0])} claims the ${e.gold}-gold vault`, text: describe(s, e), pids: [e.a, e.b], tids: [c.before.caps[e.a], c.before.caps[e.b]] });
         if (e.type === 'beacon' && e.pid >= 0) out.push({ round: c.round, kind: 'beacon', score: 3 + e.glory / 2, title: `${nm(e.pid)} scores +${e.glory} at the Beacon`, text: `${T(s, e.tid).name} is still occupied at the bell. ${e.doubles.length ? `Double played by ${e.doubles.map(nm).join(', ')}.` : 'Nobody risks a Double.'}`, pids: [...new Set([e.pid, ...e.doubles])], tids: [e.tid] });
         if (e.type === 'betrayal') out.push({ round: c.round, kind: 'betrayal', score: 5, title: `${nm(e.pid)} stabs ${nm(e.victim)}`, text: `Allies when the orders went out, ${nm(e.pid)} attacks ${nm(e.victim)} at ${T(s, e.tid).name}.`, pids: [e.pid, e.victim], tids: [e.tid] });
         if (e.type === 'eliminated') out.push({ round: c.round, kind: 'fall', score: 6, title: `${nm(e.pid)}'s capital falls`, text: e.heir >= 0 ? `${nm(e.heir)} takes ${T(s, s.players[e.pid].capital).name} and absorbs ${e.tids.length} more territor${e.tids.length === 1 ? 'y' : 'ies'}.` : `${nm(e.pid)} is out; its land falls to rebels.`, pids: [e.pid, e.heir].filter(x => x >= 0), tids: [s.players[e.pid].capital] });
@@ -1650,6 +1712,7 @@
       for (const e of c.events) {
         if (e.type === 'battle' && e.captured && e.defender >= 0 && e.winner >= 0) { const [r, i] = get(e.winner, e.defender); r.captures[i]++; }
         if (e.type === 'betrayal') { const [r, i] = get(e.pid, e.victim); r.betrayals[i]++; allied[e.pid][e.victim] = allied[e.victim][e.pid] = false; }
+        if (e.type === 'vault') allied[e.a][e.b] = allied[e.b][e.a] = false;
         if (e.type === 'eliminated') for (let q = 0; q < n; q++) allied[e.pid][q] = allied[q][e.pid] = false;
       }
     }
@@ -1707,7 +1770,7 @@
   /*ENGINE-END*/
   return {
     MAX_MOVES, MAX_BUILDS, BASE_STRENGTH, MAX_LEVEL, SOLDIER_COST, FORT_COST, forgeCost, RICH_INCOME, LAND_INCOME, START_GOLD, DOCTRINES, CAPTURE_GLORY, CAPITAL_GLORY, HOLD_GLORY, HOLD_MIN, gloryGoalFor, COLORS, PERSONAS, BOT_NAMES, BOT_PERSONAS,
-    makeRng, hashStr, generateMap, createGame, beginRound, canDouble, BEACON_GLORY, FINAL_GLORY, applyTalk, applyOrders, checkVictory,
+    makeRng, hashStr, generateMap, createGame, beginRound, canDouble, BEACON_GLORY, FINAL_GLORY, VAULT_DEPOSIT, VAULT_TERM, HOUSES, applyTalk, applyOrders, checkVictory,
     territoriesOf, landCounts, troopTotals, gloryOf, rankings, victoryText, neighborsOf, leadOf, leadText, standingOf, incomeOf, incomeOfTerr, attackStrength, defenseStrength, defensePower, soldiersToTake, fortCount, doctrineOf, spendText, isAdjacent, bfsDist,
     describe, rulesText, buildTalkPrompt, buildOrdersPrompt, parseJSONLoose, validateTalk, validateOrders,
     resolvePlayer, resolveTerr, mockTalk, mockOrders, buildAnalysisPrompt, parseAnalysis, keyMoments, relations, normTruth, isLie, liesOf,

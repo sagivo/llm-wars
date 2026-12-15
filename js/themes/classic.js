@@ -118,6 +118,7 @@
     drawBorders(ctx, v) {
       const px = v.px;
       v.s.map.borders.forEach((b, i) => {
+        if (!v.paints(b.a) && !v.paints(b.b)) return;
         const oa = v.view.own[b.a], ob = v.view.own[b.b];
         if (oa === ob) { ctx.strokeStyle = oa < 0 ? 'rgba(120,100,60,0.35)' : 'rgba(0,0,0,0.18)'; ctx.lineWidth = 1 * px; ctx.setLineDash([3 * px, 3 * px]); }
         else { ctx.strokeStyle = 'rgba(25,20,35,0.55)'; ctx.lineWidth = 2.2 * px; ctx.setLineDash([]); }

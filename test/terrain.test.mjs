@@ -113,6 +113,15 @@ console.log('map themes');
     if (f.pts.length !== n || (n <= 20 && f.cols > 5) || ranks > 4 || f.cols % 5 && n > 5) shape.push(`${n}: ${f.cols}×${f.rows}`);
   }
   check('an army of n soldiers is drawn as exactly n figures (0 to 80)', drawn.length === 0, drawn.slice(0, 6).join(', '));
+  // standing still, an army is stamped as one bitmap with its soldiers stamped into it: still one figure per soldier
+  const still = [];
+  for (let n = 0; n <= 80; n += 7) {
+    let count = 0;
+    MT.register({ id: 'test-count', extends: 'medieval', name: 'Count', blurb: 'x', figure() { count++; }, figureBox: [-5, -16, 10, 18] });
+    MT.get('test-count').drawArmy(noop, { rt: 0 }, n, 1, '#336699', '#112233', { banner: true });
+    if (count !== n) still.push(`${n}→${count}`);
+  }
+  check('a standing army (one stamped bitmap) is still n figures', still.length === 0, still.join(', '));
   check('formations stay countable: ranks of 5 up to 20 soldiers, companies of 5, at most 4 ranks deep', shape.length === 0, shape.slice(0, 6).join(', '));
   const four = F(4), seven = F(7);
   check('a small army stands in one rank; the short rank is at the back', four.rows === 1 && seven.pts.filter(p => p[2] === 0).length === 5 && seven.pts.filter(p => p[2] === 1).length === 2);
@@ -127,6 +136,19 @@ console.log('map themes');
   let direct = 0; const r = ctx.MapThemes.util.stamp(noop, 'k', [0, 0, 1, 1], () => { direct++; return 7; });
   check('without a canvas to cache into, a stamp just draws (and passes on what the drawing returns)', direct === 1 && r === 7);
   check('a formation is worked out once per army size', F(13) === F(13) && F(13).pts.length === 13);
+  // the animated sea gets a canvas of its own only in themes that have one
+  check('parchment has no animated sea; medieval and classic do', par.drawWater === null && typeof med.drawWater === 'function' && typeof MT.get('classic').drawWater === 'function');
+  // when land changes hands only the territories around it are repainted: borders skip the rest (v.paints)
+  ctx.Path2D = class { moveTo() {} lineTo() {} closePath() {} addPath() {} };
+  const bg = game(11, 5), strokes = (th, paints) => {
+    let k = 0;
+    const rec = new Proxy({}, { get: (_, p) => (p === 'stroke' ? () => { k++; } : typeof p === 'string' && /^(save|restore|clip|setLineDash|fill|beginPath)$/.test(p) ? () => {} : undefined), set: () => true });
+    const v = { px: 1, view: { own: bg.own }, s: { map: bg.map, players: bg.players }, paths: bg.map.terr.map(() => ({})), borderPaths: bg.map.borders.map(() => ({})), paints };
+    th.drawBorders(rec, v);
+    return k;
+  };
+  const skipBad = ids.filter(id => { const th = MT.get(id), all = strokes(th, () => true), one = strokes(th, i => i === 0); return !(strokes(th, () => false) === 0 && all > one && one > 0); });
+  check('every theme\'s borders skip territories outside a repaint', skipBad.length === 0, skipBad.join(', '));
   let loop = false; MT.register({ id: 'loop-a', extends: 'loop-b' }); MT.register({ id: 'loop-b', extends: 'loop-a' });
   try { MT.get('loop-a'); } catch { loop = true; }
   check('an inheritance loop is reported instead of hanging', loop);

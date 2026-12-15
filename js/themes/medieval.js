@@ -153,6 +153,16 @@
     }
     return { pts, sc, rows, cols, half: full / 2 + (rows > 1 ? GX / 4 : 0), depth: Math.max(0, rows - 1) * GY };
   }
+  // the box around formation F's figures (each figure inside box fb at u = 1, the back ranks a little smaller)
+  function armyBox(F, fb) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const [x, y, r] of F.pts) {
+      const k = 1 - 0.035 * r;
+      x0 = Math.min(x0, x + fb[0] * k); y0 = Math.min(y0, y + fb[1] * k);
+      x1 = Math.max(x1, x + (fb[0] + fb[2]) * k); y1 = Math.max(y1, y + (fb[1] + fb[3]) * k);
+    }
+    return [x0, y0, x1 - x0, y1 - y0];
+  }
   // a gold coin for each piece of gold, in a short overlapping row centered on x
   function coins(ctx, x, y, s, k) {
     for (let j = 0; j < k; j++) coin(ctx, x + (j - (k - 1) / 2) * s * 1.25, y + (j % 2 ? -s * 0.12 : 0), s);
@@ -174,8 +184,17 @@
 
   // ─────────── cached sprites ───────────
   // Towns, soldiers, coins and crowns are drawn once into a bitmap and stamped every frame after that (see
-  // MapThemes.util.stamp): a phone could not redraw every soldier's paths 60 times a second. Waving banners stay live.
+  // MapThemes.util.stamp): a phone could not redraw every soldier's paths 60 times a second.
   const { stamp } = MapThemes.util;
+  // a waving banner (see banner()), stamped too: one bitmap for each of 16 moments of the wave
+  const WAVE = 16;
+  function bannerS(ctx, u, col, dark, t, h, wv) {
+    wv = wv || 10;
+    const ph = Math.floor((((t / 240) / TAU) % 1 + 1) % 1 * WAVE) % WAVE, tq = ph / WAVE * TAU * 240;
+    ctx.scale(u, u);
+    stamp(ctx, 'banner|' + col + '|' + dark + '|' + h + '|' + wv + '|' + ph, [-1.6, -h - 2, wv + 3.6, h + 3], g => banner(g, 1, col, dark, tq, h, wv));
+    ctx.scale(1 / u, 1 / u);
+  }
   const at = (ctx, x, y, key, box, draw) => { ctx.translate(x, y); stamp(ctx, key, box, draw); ctx.translate(-x, -y); };
   // sizes in css px change smoothly as the camera zooms; snapping them keeps the number of sprites small
   const snap = s => Math.round(s * 4) / 4;
@@ -464,7 +483,7 @@
     drawBorders(ctx, v) {
       const px = v.px, own = v.view.own, edges = this.realmEdges(v);
       v.s.map.terr.forEach((t, i) => {
-        if (own[i] < 0 || !edges[i]) return;
+        if (own[i] < 0 || !edges[i] || !v.paints(i)) return;
         const c = v.s.players[own[i]].color;
         ctx.save(); ctx.clip(v.paths[i]);
         ctx.strokeStyle = rgba(c, 0.3); ctx.lineWidth = 15 * px; ctx.stroke(edges[i]);
@@ -472,6 +491,7 @@
         ctx.restore();
       });
       v.s.map.borders.forEach((b, i) => {
+        if (!v.paints(b.a) && !v.paints(b.b)) return;
         const oa = own[b.a], ob = own[b.b];
         if (oa !== ob) { ctx.strokeStyle = 'rgba(28,20,10,0.75)'; ctx.lineWidth = 1.3 * px; ctx.setLineDash([]); }
         else if (oa >= 0) { ctx.strokeStyle = 'rgba(255,250,235,0.35)'; ctx.lineWidth = 1 * px; ctx.setLineDash([3 * px, 3 * px]); }
@@ -535,12 +555,20 @@
       let half = F.half * s + 3 * s;
       if (opt.banner && n > 0) {
         const bu = u * Math.max(0.75, F.sc), bx = -F.half * s - 3.4 * bu;
-        ctx.save(); ctx.translate(bx, -1.2 * bu); banner(ctx, bu, col, dark, v.rt, 20, 10); ctx.restore();
+        ctx.save(); ctx.translate(bx, -1.2 * bu); bannerS(ctx, bu, col, dark, v.rt, 20, 10); ctx.restore();
         half = Math.max(half, -bx + 1);
       }
       // every figure of an army looks the same: draw it once, stamp it per soldier
       const fb = this.figureBox, key = fb && [this.id, 'fig', col, dark, opt.rim || '', opt.noSpear ? 1 : 0].join('|');
       const one = g => this.figure(g, 1, col, dark, opt);
+      if (fb && !opt.bob && n > 0) {
+        // standing still, the whole army is one bitmap too (its soldiers stamped into it): one copy a frame
+        if (F.boxOf !== fb) { F.box = armyBox(F, fb); F.boxOf = fb; }
+        ctx.scale(s, s);
+        stamp(ctx, key + '|' + n, F.box, g => F.pts.forEach(([x, y, r]) => { const k = 1 - 0.035 * r; g.save(); g.translate(x, y); g.scale(k, k); stamp(g, key, fb, one); g.restore(); }));
+        ctx.scale(1 / s, 1 / s);
+        return { half, top: -F.depth * s - 13 * s };
+      }
       F.pts.forEach(([x, y, r], i) => {
         ctx.save(); ctx.translate(x * s, y * s - (opt.bob ? opt.bob(i) : 0));
         const fu = s * (1 - 0.035 * r);
@@ -736,5 +764,5 @@
       else MapThemes.get('classic').legendIcon.call(this, ctx, kind, s);
     },
   });
-  MapThemes.util.medieval = { soldier, banner, house, tower, wallRun, pennant, mine, plaque, formation, coins, coinsS, crownS, turrets, SERIF };
+  MapThemes.util.medieval = { soldier, banner, bannerS, house, tower, wallRun, pennant, mine, plaque, formation, coins, coinsS, crownS, turrets, SERIF };
 })();

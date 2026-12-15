@@ -16,12 +16,16 @@
  * Hooks (v is the MapView; see "theme-facing API" in render.js). All are optional except in 'classic'.
  *   buildBase(g, v)          static art under the owner colors, drawn once per map and screen size
  *   buildTop(g, v)           optional static art over the owner colors
- *   drawWater(ctx, v)        every frame, world transform: animated sea (foam, ships), drawn over the ground
+ *   drawWater(ctx, v)        world transform: animated sea (foam, ships), on its own canvas over the ground, redrawn
+ *                            about 15 times a second (the browser moves it in between). null: a still sea, no canvas.
  *   paintOwner(ctx, v, i, p) fill territory i with ruler p's look (p < 0: neutral). A clip may be active.
  *   paintOwnerOver(...)      optional, the same over the buildTop art
  *   drawBorders(ctx, v)      world transform: borders between territories and realms
  *     (paintOwner, paintOwnerOver and drawBorders are composed into the cached ground when land changes hands, not
- *     every frame: they must not animate. v.px there gives lines as thick as they should look at that ground's zoom.)
+ *     every frame: they must not animate. v.px there gives lines as thick as they should look at that ground's zoom.
+ *     Only the land around the territories that changed hands is repainted: v.paints(i) is false for territories
+ *     outside it, so drawBorders skips their borders, and whatever depends on territory i's owner must stay within
+ *     9 css px of territory i.)
  *   drawSite(ctx, v, site)   every frame, screen pixels: what stands on a territory (army, town, capital, mine, fort)
  *   drawLabel(ctx, v, site)  every frame after all sites: the territory name, when it should show
  *   drawArrow(ctx, v, a, k, planned)   an order arrow, k = 0..1 drawn in
@@ -151,39 +155,74 @@
   // town, a coin) cost dozens of paths and gradients each; a phone can't redraw hundreds of them every frame, but
   // copying a bitmap is nearly free. draw(g) draws in local units inside box = [x0, y0, w, h] (anything outside
   // is cut off), and key must name everything the drawing depends on. The bitmap is rendered at the context's
-  // current scale (in steps of ~4%) and snapped to whole device pixels so it stays crisp. Rotated or skewed
-  // contexts, and browsers without getTransform, just draw directly. Returns what draw returned (kept with the bitmap).
-  // While the camera zooms, stamp.coarse is on: sizes then go in steps of ~19%, drawn a little large and shrunk, so a
-  // zoom renders a few sprites instead of new ones every frame; at rest they are redrawn once at their exact size.
-  const sprites = new Map();
-  const FINE = 16, COARSE = 4; // scale steps per doubling
-  const bucket = s => (stamp.coarse ? Math.pow(2, Math.ceil(Math.log2(s) * COARSE - 1e-9) / COARSE) : Math.pow(2, Math.round(Math.log2(s) * FINE) / FINE));
+  // current scale in steps of ~4% and copied pixel for pixel, its origin on a whole device pixel: a bitmap drawn at
+  // any other size has to be resampled, which costs several times as much. Rotated or skewed contexts, and browsers
+  // without getTransform, just draw directly. Returns what draw returned (kept with the bitmap).
+  // While the camera zooms, stamp.coarse is on: sizes then go in steps of ~19%, drawn a little large and shrunk to
+  // the exact size, so a zoom renders a few sprites instead of new ones every frame. stamp.post = k says the context
+  // is scaled by a passing k (a pulse): the bitmap for the size without it is used, stretched by k.
+  // stamp.budget caps how many new bitmaps one frame renders (the renderer sets it each frame): past it, or while the
+  // camera moves and a size already made is close, that size is stretched instead, and the exact one comes later.
+  const sprites = new Map();  // id (key @ size) → bitmap
+  const variants = new Map(); // key → every size made of that drawing
+  const FINE = 16, COARSE = 4, MAX = 1500; // scale steps per doubling; bitmaps kept
+  const bucket = (s, coarse) => (coarse ? Math.pow(2, Math.ceil(Math.log2(s) * COARSE - 1e-9) / COARSE) : Math.pow(2, Math.round(Math.log2(s) * FINE) / FINE));
+  function forget(id) {
+    const c = sprites.get(id), v = c && variants.get(c.key);
+    sprites.delete(id);
+    if (v) { v.delete(c); if (!v.size) variants.delete(c.key); }
+  }
+  // the size made of this drawing that is closest to scale (sx, sy), within a ratio of lo..hi
+  function nearest(key, sx, sy, lo, hi) {
+    const v = variants.get(key);
+    let best = null, bd = Infinity;
+    if (v) for (const c of v) {
+      const r = c.q / sx, d = Math.abs(Math.log(r)) + Math.abs(Math.log(c.qy / sy));
+      if (r >= lo && r <= hi && d < bd) { bd = d; best = c; }
+    }
+    return best;
+  }
   function stamp(ctx, key, box, draw) {
     const m = ctx.getTransform ? ctx.getTransform() : null;
     if (!m || m.b || m.c || m.a <= 0 || m.d <= 0 || typeof document === 'undefined') return draw(ctx);
-    const [x0, y0, w, h] = box;
-    const q = bucket(m.a), qy = bucket(m.d);
+    const [x0, y0, w, h] = box, coarse = stamp.coarse, post = stamp.post || 1, need = m.a / post, needY = m.d / post;
+    const q = bucket(need, coarse), qy = bucket(needY, coarse);
     const id = key + '@' + q + ',' + qy;
-    let c = sprites.get(id);
+    let c = sprites.get(id), stretch = coarse || post !== 1;
     if (!c) {
-      if (sprites.size > 1500) sprites.clear();
-      c = document.createElement('canvas');
-      c.width = Math.max(1, Math.ceil(w * q) + 2); c.height = Math.max(1, Math.ceil(h * qy) + 2);
-      const g = c.getContext('2d');
-      g.setTransform(q, 0, 0, qy, 1 - x0 * q, 1 - y0 * qy);
-      g.lineJoin = 'round'; g.lineCap = 'round';
-      c.result = draw(g);
-      sprites.set(id, c);
+      if (coarse) c = nearest(key, need, needY, 0.7, 1.6);
+      if (!c && stamp.budget <= 0) c = nearest(key, need, needY, 0, Infinity);
+      if (c) stretch = true;
+      else {
+        // full: forget the oldest quarter
+        if (sprites.size >= MAX) { let n = MAX >> 2; for (const k of [...sprites.keys()]) { forget(k); if (--n <= 0) break; } }
+        c = document.createElement('canvas');
+        c.key = key; c.q = q; c.qy = qy;
+        // the drawing's origin on a whole pixel, with a pixel to spare around the box
+        c.ox = Math.ceil(1 - x0 * q); c.oy = Math.ceil(1 - y0 * qy);
+        c.width = Math.max(1, Math.ceil(c.ox + (x0 + w) * q) + 1); c.height = Math.max(1, Math.ceil(c.oy + (y0 + h) * qy) + 1);
+        const g = c.getContext('2d');
+        g.setTransform(q, 0, 0, qy, c.ox, c.oy);
+        g.lineJoin = 'round'; g.lineCap = 'round';
+        // sprites stamped inside this one are drawn at its scale, all of them now
+        const budget = stamp.budget;
+        stamp.post = 1; stamp.budget = Infinity;
+        try { c.result = draw(g); } finally { stamp.post = post; stamp.budget = budget - 1; }
+        sprites.set(id, c);
+        if (!variants.has(key)) variants.set(key, new Set());
+        variants.get(key).add(c);
+      }
     }
-    const sx = m.a / q, sy = m.d / qy;
-    const X = Math.round(m.a * x0 + m.e - sx), Y = Math.round(m.d * y0 + m.f - sy);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(c, X, Y, Math.round(c.width * sx), Math.round(c.height * sy));
+    if (stretch) { const sx = m.a / c.q, sy = m.d / c.qy; ctx.drawImage(c, m.e - c.ox * sx, m.f - c.oy * sy, c.width * sx, c.height * sy); }
+    else ctx.drawImage(c, Math.round(m.e) - c.ox, Math.round(m.f) - c.oy);
     ctx.setTransform(m.a, m.b, m.c, m.d, m.e, m.f);
     return c.result;
   }
   stamp.coarse = false;
-  stamp.clear = () => sprites.clear();
+  stamp.post = 1;
+  stamp.budget = Infinity;
+  stamp.clear = () => { sprites.clear(); variants.clear(); };
   stamp.size = () => sprites.size;
 
   MapThemes.util = { TAU, ease, easeIO, hexToRgb, rgba, mix, shade, roundRect, mulberry, polyline, smoothClosed, smoothOpen, grain, crown, coin, chainLinks, stamp };

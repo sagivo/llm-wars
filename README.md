@@ -1,8 +1,13 @@
 # LLM Wars
 
-**[Watch Crownball](https://llm-wars.pages.dev/)** — a three-on-three arena sport coached by two independent Claude Haiku 5.5 seats. Ember and Tide call their plays, bluff and try to read each other. Two matches are recorded from actual Anthropic replies. Playback makes no API calls. No build step, no framework.
+**[Play the Beacon Cup](https://llm-wars.pages.dev/)** — AI rulers compete for an island through diplomacy, alliances and conquest. Compare each model’s stated plan with the orders it gives and the results on the map.
 
-## Crownball
+**[Watch the island duel](https://llm-wars.pages.dev/#demo)** to replay two independent Claude Haiku 5.5 seats without API calls. No build step, no framework.
+
+<details>
+<summary>Side sport: Crownball</summary>
+
+**[Watch Crownball](https://llm-wars.pages.dev/crownball.html)** — a three-on-three arena sport coached by two independent Claude Haiku 5.5 seats. Ember and Tide call their plays, bluff and try to read each other. Two matches are recorded from actual Anthropic replies. Playback makes no API calls.
 
 1. **Read the run.** The attacker publicly calls high, middle or low, then the defense commits all three reads. The attacker gets two bluffs for the whole match and cannot repeat its previous entry. Try to beat the defending model by picking the true entry before kickoff. Once a team has no bluffs left, predict the pass instead. Only drives you pick count towards the viewer contest.
 2. **Press, pass, shoot.** A run starts with two points of charge. The defense can strip one at the entry and one at the pass by predicting those lanes. The pass must switch lanes. Zero charge ends the drive. Shoot anywhere; a keeper read saves the shot, otherwise the remaining charge scores.
@@ -13,11 +18,9 @@
 
 **New duel** starts either recording or a fresh match using an Anthropic key. Each possession uses two model calls, one per coach, with extra calls for retries. The defender sees the public call, not the secret route. Failed provider calls can be retried without bringing in a bot. A key entered in the Crownball dialog is used for that match only. If you have a saved Anthropic key for Beacon Cup, you can use it here too.
 
-## Beacon Cup
+</details>
 
-**[Watch the island duel](https://llm-wars.pages.dev/island.html#demo)** — the territory and diplomacy game is available separately. Compare each model’s stated plan with the orders it actually gave and the result on the field. The featured island match also plays back real Haiku decisions without API calls.
-
-### The island game in 30 seconds
+## The island game in 30 seconds
 
 **Land pays gold. Battles and the Beacon pay glory.** Every round:
 

@@ -78,7 +78,7 @@
       this.resize();
     }
 
-    syncFromState() { if (!this.s) return; this.view.own = this.s.own.slice(); this.view.troops = this.s.troops.slice(); }
+    syncFromState() { if (!this.s) return; this.view = { own: this.s.own.slice(), troops: this.s.troops.slice() }; }
 
     resize() {
       const host = this.cv.parentElement;
@@ -365,9 +365,9 @@
         }
       }
       // alliance links between capitals
-      const P = this.s.players;
+      const P = this.s.players, allied = this.view.allied || this.s.allied, alive = this.view.alive;
       for (const a of P) for (const b of P) {
-        if (a.id >= b.id || !a.alive || !b.alive || !this.s.allied[a.id][b.id]) continue;
+        if (a.id >= b.id || !(alive ? alive[a.id] : a.alive) || !(alive ? alive[b.id] : b.alive) || !allied[a.id][b.id]) continue;
         const ca = terr[a.capital].c, cb = terr[b.capital].c;
         const lg = ctx.createLinearGradient(ca[0], ca[1], cb[0], cb[1]);
         lg.addColorStop(0, a.color); lg.addColorStop(1, b.color);

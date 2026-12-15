@@ -185,12 +185,13 @@
       ctx.textAlign = 'center'; ctx.textBaseline = 'top';
       const ly = yb + 5;
       if (marked) {
-        const w = ctx.measureText(t.name).width + 12;
+        const label = v.s.players.length === 2 ? `T${site.i + 1} · ${t.name}` : t.name;
+        const w = ctx.measureText(label).width + 12;
         // keep the name on screen even when the territory sits at the edge of the view
         const lx = Math.max(w / 2 + 4, Math.min(v.W - w / 2 - 4, x));
         const lyy = Math.min(ly, v.H - fs - 8);
         ctx.fillStyle = 'rgba(8,12,24,0.86)'; roundRect(ctx, lx - w / 2, lyy - 2, w, fs + 6, 6); ctx.fill();
-        ctx.fillStyle = v.marks.get(site.i); ctx.fillText(t.name, lx, lyy + 1);
+        ctx.fillStyle = v.marks.get(site.i); ctx.fillText(label, lx, lyy + 1);
       } else {
         ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineJoin = 'round';
         ctx.strokeText(t.name, x, ly);

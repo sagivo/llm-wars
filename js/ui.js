@@ -60,7 +60,7 @@
     else if (Clock.waiters.length) Clock.t = Math.max(Clock.t, Math.min(...Clock.waiters.map(w => w.t)));
   }
   async function beat(b) {
-    const voice = sound.call(App.feature && App.round, b.cue, Clock);
+    const voice = sound.call(App.round, b.cue, Clock, b.line);
     // Keep the action on the clock, but allow time to read the caption and look
     // back at the island. Speech ends before the next camera move.
     const ms = b.shot ? b.shot.duration : Math.max(voice ? voice+1050 : 0, readMs(b)*1.35, 4150), seq = ++Beat.seq;
@@ -78,43 +78,66 @@
   const pnn = p => (p ? `<b class="pc" style="--c:${p.color}">${esc(p.name)}</b>` : 'the locals');
   const nwRow = html => `<div class="nw-row">${html}</div>`;
   const avi = p => `<i class="nw-av" style="--pc:${p.color}">${esc(initials(p))}</i>`;
-  const nwWho = p => (p ? `<span class="nw-who" style="--pc:${p.color}">${avi(p)}<b>${esc(p.name)}</b></span>` : '');
   const STAMP = { lie: { cls: 'lie', ic: 'mask', label: 'Lie' }, bluff: { cls: 'bluff', ic: 'alert', label: 'Bluff' } };
+  const voiceBars = '<span class="voice-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>';
+  function portrait(p) {
+    // The named cast has faces. Custom seats keep their existing shield, so a
+    // speaker always looks like their entry in the standings and transcript.
+    if (p.house == null && !App.mirror) return crest(p);
+    return `<svg class="crest portrait" aria-hidden="true" style="--pc:${p.color}" viewBox="0 0 96 96"><use href="#ruler-${p.id}"/></svg>`;
+  }
+  function dialogueCard(b, p, to) {
+    const stamp = STAMP[b.truth];
+    const channel = to ? `${icon('lock')}Private` : `${icon('megaphone')}Public`;
+    const recipient = to ? `${portrait(to)}${pnn(to)}` : `${icon('users')}Everyone`;
+    return `<div class="now-card dialogue" style="--pc:${p.color}">
+      <div class="speaker-face">${portrait(p)}</div>
+      <div class="dialogue-head">
+        <span class="speaker-name">${voiceBars}${pnn(p)}</span>
+        <span class="speaker-to">to <span aria-hidden="true">→</span></span>
+        <span class="listener-name">${recipient}</span>
+      </div>
+      <div class="nw-body"><q>${esc(b.text)}</q></div>
+      <div class="dialogue-meta"><span>${channel}</span>${App.talks[b.pid]?.auto ? '<span>Stand-in</span>' : ''}
+        ${b.total > 1 ? `<span>Message ${b.index + 1} of ${b.total}</span>` : ''}
+      </div>
+      ${stamp ? `<span class="stamp ${stamp.cls}">${icon(stamp.ic)}${stamp.label}</span>` : ''}
+      <div class="nw-bar"><i></i></div></div>`;
+  }
+  function commentaryCard(b) {
+    const caster = App.cast?.audio[b.cue] ? `<span class="caster">${icon('mic')}Commentary</span>` : '';
+    const head = `${caster}<span class="nw-kick">${icon(b.icon || 'flag')}${esc(b.kicker || '')}</span>`;
+    const right = b.right ? `<span class="nw-right">${b.right}</span>` : '';
+    const body = `${b.title ? `<div class="nw-title">${b.title}</div>` : ''}${b.text ? `<div class="nw-text">${esc(b.text)}</div>` : ''}${b.quote ? `<div class="nw-quote sm">${esc(b.quote)}</div>` : ''}${b.rows && b.rows.length ? `<div class="nw-rows${b.cols ? ' cols' : ''}">${b.rows.join('')}</div>` : ''}`;
+    return `<div class="now-card k-${b.kind || 'event'} imp-${b.imp || 2}${b.tone ? ' tone-' + b.tone : ''}">
+      <div class="nw-head">${head}${right}</div>
+      <div class="nw-body">${body}${b.note ? `<div class="call-note">${pnn(App.g.players[b.note.pid])} <span>${b.note.label}</span> “${esc(b.note.text)}”</div>` : ''}</div>
+      <div class="nw-bar"><i></i></div></div>`;
+  }
   function showBeat(b, ms) {
     const g = App.g, el = $('#now'), mv = App.mv;
     if (!el) return;
     const p = g && b.pid >= 0 ? g.players[b.pid] : null, q = g && b.to >= 0 ? g.players[b.to] : null;
     const quote = b.kind === 'say' || b.kind === 'dm';
-    const st = quote ? STAMP[b.truth] : null;
-    let head;
-    if (b.kind === 'say') head = `${nwWho(p)}<span class="nw-to">${icon('megaphone')}to all</span>`;
-    else if (b.kind === 'dm') head = `${nwWho(p)}<span class="nw-to">${icon('lock')}to</span>${nwWho(q)}`;
-    else head = `<span class="nw-kick">${icon(b.icon || 'flag')}${esc(b.kicker || '')}</span>`;
-    if (quote && App.talks[b.pid]?.auto) head += '<span class="t-tag">stand-in</span>';
-    const right = st ? `<span class="stamp ${st.cls}">${icon(st.ic)}${st.label}</span>` : b.right ? `<span class="nw-right">${b.right}</span>` : '';
-    const body = b.exchange ? b.exchange.map(m => {
-      const ruler = g.players[m.pid], stamp = STAMP[m.truth];
-      return `<div class="soundbite" style="--pc:${ruler.color}"><div>${crest(ruler)}${pnn(ruler)}${m.to >= 0 ? `${icon('lock')} to ${pnn(g.players[m.to])}` : icon('megaphone')}${stamp ? `<span class="truth ${stamp.cls}">${stamp.label}</span>` : ''}</div><q>${esc(m.clip)}</q></div>`;
-    }).join('') : quote ? `<div class="nw-quote">${esc(b.text)}</div>`
-      : `${b.title ? `<div class="nw-title">${b.title}</div>` : ''}${b.text ? `<div class="nw-text">${esc(b.text)}</div>` : ''}${b.quote ? `<div class="nw-quote sm">${esc(b.quote)}</div>` : ''}${b.rows && b.rows.length ? `<div class="nw-rows${b.cols ? ' cols' : ''}">${b.rows.join('')}</div>` : ''}`;
-    el.innerHTML = `<div class="now-card k-${b.kind || 'event'} imp-${b.imp || 2}${b.tone ? ' tone-' + b.tone : ''}${st ? ' t-' + st.cls : ''}">
-      <div class="nw-head">${head}${right}</div>
-      <div class="nw-body">${body}${b.note ? `<div class="call-note">${pnn(g.players[b.note.pid])} <span>${b.note.label}</span> “${esc(b.note.text)}”</div>` : ''}</div>
-      <div class="nw-bar"><i></i></div></div>`;
+    const wasTalking = !!App.dialogue;
+    App.dialogue = quote ? { from:p.id, to:q?.id ?? -1, msgId:b.msgId } : null;
+    el.innerHTML = quote ? dialogueCard(b, p, q) : commentaryCard(b);
     Beat.bar = $('.nw-bar i', el);
     fitNow(el);
     // the map shows who and where
-    App.speaking = new Set([b.pid, b.to, ...(b.pids || [])].filter(x => x != null && x >= 0));
-    if (App.board && App.follow < 0 && !App.review && !isPhone() && !$('#tactics').scrollTop) renderTactics();
+    App.focused = new Set([b.pid, b.to, ...(b.pids || [])].filter(x => x != null && x >= 0));
+    if ((quote || wasTalking || App.board) && App.follow < 0 && !App.review && !isPhone() && !$('#tactics').scrollTop) renderTactics();
     syncChipFocus();
-    if (mv) mv.allyFocus = App.speaking;
+    if (mv) mv.allyFocus = App.focused;
     if (mv && g) {
       mv.roadTarget=b.cue==='intro' || b.kind==='recap' ? (b.marks?.[0] ?? g.beacon?.tid) : null;
-      if (!b.spot) mv.spot=null;
       mv.mark(b.marks || [], b.markColor);
       if (b.focus !== undefined) mv.focus(b.focus, b.focusOpts);
       mv.spot = null;
-      if (b.spot && !App.background) mv.spotlight(b.spot.pid, b.spot.to || [], ms);
+      if (quote) {
+        mv.spotlight(p.id, q ? [q.id] : [], ms);
+        if (q && !mv.opts.reduced) mv.envelope(p.capital, q.capital, p.color, 1450, true);
+      }
     }
   }
   // The lower third stays fixed so the island doesn't resize between shots.
@@ -155,8 +178,8 @@
     App.deskAt = 0;
     if (App.phase === 'battle' && el.querySelector('.now-card:not(.idle)')) return;
     const ids = g ? [...App.thinking].filter(id => g.players[id] && g.players[id].kind !== 'human') : [];
-    App.speaking = new Set(); syncChipFocus();
-    if (App.mv) { App.mv.clearMarks(); App.mv.allyFocus = App.speaking; }
+    App.dialogue = null; App.focused = new Set(); syncChipFocus();
+    if (App.mv) { App.mv.clearMarks(); App.mv.allyFocus = App.focused; App.mv.spot = null; }
     if (!st.title && !ids.length) { el.innerHTML = ''; return; }
     const over = App.phase === 'over';
     if (ids.length && g.beacon && App.humanPid < 0 && !App.background) {
@@ -170,10 +193,37 @@
       <div class="nw-body">${ids.length ? `<div class="nw-wait"><span class="nw-avs">${ids.map(id => avi(g.players[id])).join('')}</span><span>${App.phase === 'orders' ? 'choosing orders' : 'writing'}</span><span class="dots"><i></i><i></i><i></i></span></div>` : ''}</div>${over && !App.background ? `<div class="nw-cta"><button class="primary-btn" data-act="debrief">${icon('spark')}<span>Analysis</span></button>${replayMoments().length ? `<button class="ghost-btn" data-act="replay">${icon('play')}<span>Replay key moves</span></button>` : ''}</div>` : ''}</div>`;
   }
   function syncChipFocus() {
-    $$('.chip, .score-row, .play-note').forEach(c => c.classList.toggle('on', App.speaking.has(+c.dataset.pid) && !(App.review && c.classList.contains('play-note'))));
+    const line = App.dialogue;
+    $$('.chip, .score-row, .play-note').forEach(c => {
+      const id = +c.dataset.pid, live = !(App.review && c.classList.contains('play-note'));
+      c.classList.toggle('on', live && App.focused.has(id));
+      const role = !line || !live ? '' : line.from === id ? 'Speaking' : line.to === id ? 'Listening' : '';
+      if (role) c.dataset.voice = role;
+      else delete c.dataset.voice;
+      const label = $('.voice-role', c);
+      if (label) label.textContent = role;
+    });
+    const feed = $('#feed'), previous = $('.on-air', feed);
+    let active;
+    if (line) {
+      const messages = App.g.messages.filter(m => m.from === line.from && m.round === App.round);
+      const index = messages.findIndex(m => m.id === line.msgId);
+      const turn = $(`[data-turn="${App.round}:${line.from}"]`, feed);
+      if (turn) active = $$('.t-pub, .t-dm', turn)[index];
+    }
+    if (previous === active || (!previous && !active)) return;
+    // Follow an open transcript unless the viewer scrolled back to an older turn.
+    const last = previous?.getBoundingClientRect(), bounds = feed.getBoundingClientRect();
+    const following = last ? last.top >= bounds.top && last.bottom <= bounds.bottom
+      : feed.scrollHeight - feed.scrollTop - feed.clientHeight < 140;
+    previous?.classList.remove('on-air');
+    active?.classList.add('on-air');
+    if (!following || !feed.clientHeight) return;
+    if (active?.offsetHeight) active.scrollIntoView({block:'center', behavior:'instant'});
+    else feed.scrollTop = feed.scrollHeight;
   }
 
-  const App = { g: null, mv: null, token: 0, setup: null, usage: {}, human: null, homeOpen: true, thinking: new Set(), speaking: new Set(), fumbled: {}, momKind: 'glory', status: {}, shownAllied: null, board: null };
+  const App = { g: null, mv: null, token: 0, setup: null, usage: {}, human: null, homeOpen: true, thinking: new Set(), focused: new Set(), dialogue: null, fumbled: {}, momKind: 'glory', status: {}, shownAllied: null, board: null };
   const visible = () => App.board || App.g;
   window.__app = App; App.clock = Clock; App.beat = Beat; // debug handles
 
@@ -228,7 +278,7 @@
     App.setup = setup;
     App.recording = setup.recording;
     App.feature = setup.recording === window.FourCrowns || setup.recording === window.Siege;
-    if (App.feature) sound.select(!!App.recording.siege);
+    sound.select(App.recording);
     App.atBreak = false; App.fights = [];
     $('#review-fight').hidden = true;
     App.calls = opts.calls || new Map();
@@ -253,11 +303,11 @@
     const g = E.createGame({ seed, players, siege: !App.recording || !!App.recording.siege, maxRounds: setup.rounds || 12, territories: App.recording?.territories || P * per + (P === 2 ? 6 : 2) });
     App.g = g;
     App.usage = {}; App.fumbled = {}; App.analysis = null; App.lastPlan = {}; App.lastQuote = {}; App.thinking.clear();
-    Beat.on = false; Beat.seq++; Beat.waiter = null; App.status = {}; App.speaking = new Set(); App.shownAllied = null; App.board = null;
+    Beat.on = false; Beat.seq++; Beat.waiter = null; App.status = {}; App.focused = new Set(); App.dialogue = null; App.shownAllied = null; App.board = null;
     App.talks = {}; App.review = null; App.round = 1; App.deskIndex = 0; App.deskAt = 0;
     document.body.classList.toggle('at-home', App.background);
     document.body.classList.toggle('watching', !App.background && !g.players.some(p => p.kind === 'human'));
-    if (App.background) $('#lineup').innerHTML = g.players.map(p => `<span>${crest(p)}<b>${esc(p.name)}</b><small>${esc(E.HOUSES[p.id].role)}</small></span>`).join('');
+    if (App.background) $('#lineup').innerHTML = g.players.map(p => `<span>${portrait(p)}<b>${esc(p.name)}</b><small>${esc(E.HOUSES[p.id].role)}</small></span>`).join('');
     $('#now').innerHTML = '';
     App.humanPid = g.players.findIndex(p => p.kind === 'human');
     closeSheet(); $('.side.right').classList.remove('composing');
@@ -335,6 +385,9 @@
         rule: due === g.round ? 'beacon' : null, choices: [...g.players.filter(p => p.alive).map(p => p.id), -1], target: tid };
     }
     renderCall('open'); renderChapters();
+    // A chapter jump temporarily hides both phone bars while setGame sizes the
+    // canvas. Restoring them in the same frame won't trigger ResizeObserver.
+    if (mv.H !== $('#view').clientHeight) mv.resize();
     setPhase('talk');
     $('#round-label').textContent = 'Round ' + g.round;
     feedRound(g.round);
@@ -605,34 +658,29 @@
     if (t.public) App.lastQuote[pid] = t.public;
     renderTactics();
   }
-  // The recorded duel cuts between exact, simultaneous offers. Live duels air both
-  // voices; at a larger table take the best quote across all the rulers.
+  // One message per shot. Never infer a recipient from the next speaker: all
+  // negotiation orders are simultaneous, not replies to the preceding caption.
   async function revealTalk(tev, tk) {
     const g = App.g, fair = App.humanPid >= 0, town = g.map.terr[g.beacon.tid].name;
     const clips = App.recording?.coverage?.[g.round - 1].clips;
+    let selected;
     if (clips || App.cast) {
-      const exchange = App.cast ? App.cast.voices.map(([pid, n]) => {
-        const e = tev.filter(x => x.pid === pid && x.text)[n];
-        return { ...e, clip: e.text };
-      }) : clips.map((clip, pid) => ({ ...tev.find(e => e.pid === pid && e.text?.includes(clip)), clip }));
-      const lines = exchange.map(m => m.clip);
-      const marks = g.map.terr.filter(t => lines.some(clip => clip.includes(t.name) || new RegExp(`\\bT${t.id + 1}\\b`).test(clip))).map(t => t.id);
-      for (const m of exchange) if (m.to >= 0) App.mv.envelope(g.players[m.pid].capital, g.players[m.to].capital, g.players[m.pid].color, 1100, true);
-      const pids = exchange.map(m => m.pid);
-      await beat({ kind: 'exchange', icon: 'chat', kicker: 'Across the table', cue: 'talk', exchange, pids, marks, focus: null,
-        spot: { pid:pids[0], to:[pids[1]] }, ms: Math.min(6500, Math.max(4600, words(lines.join(' ')) * 165 + 900)) });
-      guard(tk); return;
+      selected = B.dialogue(tev, App.cast?.voices, clips);
+    } else {
+      const interest = m => (m.pid === App.follow ? 12 : 0) + (!fair && m.truth === 'lie' ? 8 : !fair && m.truth === 'bluff' ? 4 : 0)
+        + (m.text.includes(town) || /beacon/i.test(m.text) ? 5 : 0) + (m.to === App.humanPid ? 4 : 0) + (m.to >= 0 ? 1 : 0);
+      const lines = tev.filter(e => e.type === 'say' || (e.type === 'whisper' && !isSecret(e.pid, e.to))).sort((a, b) => interest(b) - interest(a));
+      selected = lines.filter((m, i) => lines.findIndex(x => x.pid === m.pid) === i).slice(0, fair ? 1 : 2);
     }
-    const interest = m => (m.pid === App.follow ? 12 : 0) + (!fair && m.truth === 'lie' ? 8 : !fair && m.truth === 'bluff' ? 4 : 0)
-      + (m.text.includes(town) || /beacon/i.test(m.text) ? 5 : 0) + (m.to === App.humanPid ? 4 : 0) + (m.to >= 0 ? 1 : 0);
-    const lines = tev.filter(e => e.type === 'say' || (e.type === 'whisper' && !isSecret(e.pid, e.to))).sort((a, b) => interest(b) - interest(a));
-    const duel = g.players.filter(p => p.alive).length === 2 && !fair;
-    const selected = duel ? lines.filter((m, i) => lines.findIndex(x => x.pid === m.pid) === i) : lines.slice(0, 1);
-    for (const m of selected) {
-      if (!duel && !interest(m) && !fair) continue;
-      const { pid, to, text } = m;
-      if (to >= 0) App.mv.envelope(g.players[pid].capital, g.players[to].capital, g.players[pid].color, 950, true);
-      await beat({ kind: to >= 0 ? 'dm' : 'say', pid, to, text, truth: fair ? '' : m.truth, imp: 1, spot: { pid, to: to >= 0 ? [to] : [] } });
+    for (const [index, m] of selected.entries()) {
+      const text = m.clip ?? m.text;
+      const marks = g.map.terr.filter(t => text.includes(t.name) || new RegExp(`\\bT${t.id + 1}\\b`).test(text)).map(t => t.id);
+      await beat({ kind: m.to >= 0 ? 'dm' : 'say', pid: m.pid, to: m.to, msgId: m.msgId, text,
+        index, total: selected.length, line: App.recording ? index : null, truth: fair ? '' : m.truth, imp: 1, marks, focus: null });
+      guard(tk);
+    }
+    if (App.cast?.audio.talk) {
+      await beat({ icon:'chat', kicker:'The deals', cue:'talk', title:esc(App.cast.audio.talk), ms:3600 });
       guard(tk);
     }
   }
@@ -1459,9 +1507,15 @@
         if (e.type === 'relocated') mv.floater(e.to, 'NEW CAPITAL', '#FFE08A');
         if (e.type === 'beacon') mv.floater(e.tid, e.glory ? `BEACON +${e.glory}` : 'NO SCORE', '#60f0df');
       }
-      // the words that went with it
+      // Analysts can also quote plans. Attribute a recipient only when the
+      // words identify a unique message, never from the sides in the battle.
       const said = (m.quotes || []).slice(0, 3);
-      for (const [k, q] of said.entries()) { await wait(k ? 1300 : 500); if (!live()) return; mv.bubble(q.pid, q.quote, { ttl: 8000 }); }
+      for (const [k, q] of said.entries()) {
+        await wait(k ? readMs(said[k-1]) : 500); if (!live()) return;
+        const matches = g.messages.filter(msg => msg.from === q.pid && msg.round === m.round && msg.text.includes(q.quote));
+        mv.clearBubbles();
+        mv.bubble(q.pid, q.quote, { ttl: 8000, to: matches.length === 1 ? matches[0].to : undefined, tid:c.before.caps[q.pid] });
+      }
       const hold = Math.min(12000, 4800 + (m.title.length + m.text.length) * 40 + said.length * 900);
       const bar = $('#replay .rp-bar i');
       if (bar) { bar.style.animationDuration = (hold / Clock.speed) + 'ms'; bar.classList.add('go'); syncReplayBar(); }
@@ -1706,8 +1760,8 @@
     const desc = p.house != null ? E.HOUSES[p.house].role : p.kind === 'llm' ? prettyModel(p.model) : subtitle(p);
     const status = !p.alive ? `Out · R${p.out.round}` : App.fumbled[id] ? `${App.fumbled[id]} failed calls` : desc;
     return `<button class="score-row${p.alive ? '' : ' out'}" data-pid="${id}" style="--pc:${p.color}" aria-pressed="${App.follow === id}" title="Follow ${esc(p.name)} in Tactics">
-      <span class="rank">${id === ctx.leader ? icon('crown') : rank + 1}</span>${crest(p)}
-      <span class="team"><b>${esc(p.name)}</b><small>${esc(status)}</small></span>
+      <span class="rank">${id === ctx.leader ? icon('crown') : rank + 1}</span>${portrait(p)}
+      <span class="team"><b>${esc(p.name)}</b><small>${esc(status)}</small><span class="voice-role"></span></span>
       <span class="score">${delta ? `<small>+${delta}</small>` : ''}${p.glory}</span>
       <span class="progress"><i style="width:${Math.min(100, 100 * p.glory / g.gloryGoal)}%"></i></span>
       ${p.alive ? `<span class="score-stats"><span title="Soldiers">${icon('swords')}${ctx.tt[id]}</span><span title="Income each round">${icon('coin')}+${E.incomeOf(g, id)}</span>${lies ? `<span title="Lies">${icon('mask')}${lies}</span>` : ''}<span class="token${p.double ? '' : ' spent'}" title="Double token ${p.double ? 'ready' : 'used'}">2×</span></span>` : ''}
@@ -1771,8 +1825,8 @@
     el.innerHTML = g.players.map(p => {
       const lies = liesShown() ? E.liesOf(g, p.id) : 0;
       const gl = p.glory;
-      return `<button class="chip${p.alive ? '' : ' out'}${p.id === ctx.leader ? ' lead' : ''}${App.speaking.has(p.id) ? ' on' : ''}${App.thinking.has(p.id) ? ' think' : ''}" data-pid="${p.id}" style="--pc:${p.color}" aria-label="${esc(p.name)}: ${gl} glory${lies ? `, ${lies} lies` : ''}">
-        ${p.id === ctx.leader ? `<svg class="ch-crown"><use href="#i-crown"/></svg>` : ''}<span class="ch-nm">${esc(p.name)}${App.mirror ? ` · ${esc(prettyModel(p.model))}` : ''}</span>
+      return `<button class="chip${p.alive ? '' : ' out'}${p.id === ctx.leader ? ' lead' : ''}${App.focused.has(p.id) ? ' on' : ''}${App.thinking.has(p.id) ? ' think' : ''}" data-pid="${p.id}" style="--pc:${p.color}" aria-label="${esc(p.name)}: ${gl} glory${lies ? `, ${lies} lies` : ''}">
+        ${p.id === ctx.leader ? `<svg class="ch-crown"><use href="#i-crown"/></svg>` : ''}<span class="ch-nm">${voiceBars}${esc(p.name)}${App.mirror ? `<span class="ch-model"> · ${esc(prettyModel(p.model))}</span>` : ''}</span>
         <span class="ch-st">${p.alive ? `<span class="g">${icon('trophy')}${gl}</span>${p.double ? '<span class="token">2×</span>' : ''}${lies ? `<span class="l">${icon('mask')}${lies}</span>` : ''}` : '<span class="x">out</span>'}</span>
       </button>`;
     }).join('');
@@ -1784,8 +1838,9 @@
     const round = App.review || App.round, c = g.chronicle[round - 1];
     const current = round === App.round;
     const list = g.players.filter(p => (App.follow < 0 || App.follow === p.id) && (c ? c.before.alive[p.id] : p.alive));
-    const onAir=current && App.follow<0 && App.humanPid<0 && !root.scrollTop && App.speaking.size>0;
-    if (onAir) list.sort((a,b) => Number(App.speaking.has(b.id)) - Number(App.speaking.has(a.id)));
+    const onAir=current && App.follow<0 && App.humanPid<0 && !root.scrollTop && App.focused.size>0;
+    const priority = p => p.id === App.dialogue?.from ? 2 : Number(App.focused.has(p.id));
+    if (onAir) list.sort((a,b) => priority(b) - priority(a));
     const notes = list.map(p => {
       const id = p.id, t = current && App.talks[id], note = c?.notes[id];
       const plan = c?.plans[id] || t?.plan;
@@ -1799,10 +1854,10 @@
       const comment = compact ? (note?.thought ? quote('Decision',note.thought,note.auto) : quote('Plan',plan,auto))
         : show ? (line ? quote('Whisper', line.text, auto) : '') + quote('Plan', plan, auto) + (note?.thought !== plan ? quote('Decision', note?.thought, note?.auto) : '') : '';
       const waiting = !show ? 'Private until full time' : !t && !c ? 'Choosing a plan…' : 'No plan shared';
-      return `<article class="play-note${current && App.speaking.has(id) ? ' on' : ''}" style="--pc:${p.color}" data-pid="${id}">
-        <button data-track="${id}" aria-pressed="${App.follow === id}" title="Follow ${esc(p.name)}">${crest(p)}<b>${esc(p.name)}</b><span>${esc(play?.label || (p.kind === 'bot' ? E.PERSONAS[p.persona].label : p.kind === 'llm' ? prettyModel(p.model) : subtitle(p)))}</span></button>
+      return `<article class="play-note${current && App.focused.has(id) ? ' on' : ''}" style="--pc:${p.color}" data-pid="${id}">
+        <button data-track="${id}" aria-pressed="${App.follow === id}" title="Follow ${esc(p.name)}">${portrait(p)}<b>${esc(p.name)}</b><span>${esc(play?.label || (p.kind === 'bot' ? E.PERSONAS[p.persona].label : p.kind === 'llm' ? prettyModel(p.model) : subtitle(p)))}</span><span class="voice-role"></span></button>
         ${comment || (!play ? `<p class="pending">${waiting}</p>` : '')}
-        ${play && (!compact || App.speaking.has(id)) ? `<p class="called"><small>${note?.auto ? 'Stand-in' : 'Orders'}</small> ${esc(play.orders)}</p>` : ''}
+        ${play && (!compact || App.focused.has(id)) ? `<p class="called"><small>${note?.auto ? 'Stand-in' : 'Orders'}</small> ${esc(play.orders)}</p>` : ''}
         ${play?.result ? `<p class="result"><small>Result</small> ${esc(play.result)}</p>` : double ? '<p class="result">Double at stake</p>' : ''}
       </article>`;
     }).join('');
@@ -1822,6 +1877,7 @@
       ${reviewed && !App.board ? branchLink(reviewed) : ''}
       ${notes || '<p class="pending">Eliminated before this round. Go back to review earlier plays.</p>'}
       ${trail ? `<div class="trail"><h3>Earlier plays</h3>${trail}</div>` : ''}`;
+    if (App.dialogue) syncChipFocus();
   }
   // The Rulers sheet. Who is fighting, allied with and lying to whom, then every ruler's card.
   function renderRulers(cards) {
@@ -1890,15 +1946,16 @@
   function feedTurn(pid, t, showPlan) {
     const g = App.g, p = g.players[pid];
     const rows = [];
-    if (t.public) rows.push(`<div class="t-pub${t.publicTruth === 'lie' ? ' lie' : ''}" data-key="${g.round}|${pid}|-1">${esc(t.public)}${t.publicTruth && t.publicTruth !== 'honest' ? ' ' + truthChip(t.publicTruth) : ''}</div>`);
+    if (t.public) rows.push(`<div class="t-pub${t.publicTruth === 'lie' ? ' lie' : ''}" data-key="${g.round}|${pid}|-1"><div class="t-to">${icon('megaphone')}Public to everyone ${truthChip(t.publicTruth)}</div>${esc(t.public)}</div>`);
     for (const m of t.private) rows.push(`<div class="t-dm${isSecret(pid, m.to) ? ' secret' : ''}${m.truth === 'lie' ? ' lie' : ''}" data-key="${g.round}|${pid}|${m.to}"><div class="t-to">${icon('lock')}<span>private to</span> ${pn(g.players[m.to])}${truthChip(m.truth)}</div><div class="t-txt">${esc(m.text)}</div></div>`);
     if (showPlan) rows.push(`<div class="t-plan${isSecret(pid, -2) ? ' secret' : ''}">${icon('brain')}<div><span class="t-plan-k">Secret plan</span> ${esc(t.plan)}</div></div>`);
     if (!rows.length) rows.push(`<div class="t-quiet">Says nothing this round.</div>`);
     const secret = t.private.length || showPlan;
     const lie = t.publicTruth === 'lie' || t.private.some(m => m.truth === 'lie');
-    const d = feedAdd(`<div class="t-head">${avatar(p, 'sm')}${pn(p)}<span class="t-r">R${g.round}</span>${t.auto ? '<span class="t-tag" title="The model failed; a stand-in bot wrote this">stand-in</span>' : ''}</div><div class="t-body">${rows.join('')}</div>`,
+    const d = feedAdd(`<div class="t-head">${portrait(p)}${pn(p)}<span class="t-r">R${g.round}</span>${t.auto ? '<span class="t-tag" title="The model failed; a stand-in bot wrote this">stand-in</span>' : ''}</div><div class="t-body">${rows.join('')}</div>`,
       'f-turn' + (secret ? ' has-secret' : '') + (lie ? ' has-lie' : ''), 'talk');
     d.style.setProperty('--pc', p.color);
+    d.dataset.turn = `${g.round}:${pid}`;
   }
   function feedRecap(round, before, after) {
     const g = App.g;
@@ -1964,7 +2021,11 @@
     $('#rulers').hidden = tab !== 'rulers';
     if (tab === 'rulers') renderPlayers();
     if (tab === 'tactics') renderTactics();
-    if (tab === 'feed') $('#feed').scrollTop = $('#feed').scrollHeight;
+    if (tab === 'feed') {
+      const active = $('#feed .on-air');
+      if (active?.offsetHeight) active.scrollIntoView({ block:'center', behavior:'instant' });
+      else $('#feed').scrollTop = $('#feed').scrollHeight;
+    }
     $$('#sheet-tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === (tab === 'lies' ? 'feed' : tab)));
   }
   function openSheet(tab) {
@@ -1973,7 +2034,6 @@
     if (!isPhone()) return;
     side.classList.add('open');
     if (!Clock.paused && !App.background && !App.human && !Replay.on) { Clock.paused = true; App.sheetPaused = true; syncPlayBtn(); }
-    const f = $('#feed'); f.scrollTop = f.scrollHeight;
   }
   function closeSheet() {
     $('.side.right').classList.remove('open');
@@ -2274,6 +2334,7 @@
   // ───────────── controls ─────────────
   function setSpeed(s) { Clock.speed = s; $$('#speed button').forEach(b => b.classList.toggle('on', +b.dataset.speed === s)); }
   function syncPlayBtn() {
+    document.body.classList.toggle('paused', Clock.paused);
     sound.sync(Clock);
     const b = $('#btn-play');
     b.innerHTML = Clock.paused ? icon('play') : icon('pause');
@@ -2394,7 +2455,7 @@
       if (act === 'demo' || act === 'finale') { hideHome(); sound.enable(true); startMatch(demoSetup(), { speed: 1, round: act === 'finale' ? 6 : 1 }); }
       else if (act === 'crowns') { hideHome(); sound.enable(true); startMatch(demoSetup(window.FourCrowns), { speed: 1 }); }
       else if (act === 'fight') replayFight();
-      else if (act === 'duel') { hideHome(); startMatch(demoSetup(window.FeaturedMatch), { speed: 1 }); }
+      else if (act === 'duel') { hideHome(); sound.enable(true); startMatch(demoSetup(window.FeaturedMatch), { speed: 1 }); }
       else if (act === 'branch') showBranch(+a.dataset.r);
       else if (act === 'setup') showSetup();
       else if (act === 'setup-ai') showSetup('houses');

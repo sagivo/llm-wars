@@ -226,7 +226,11 @@ check('start: capitals hold 6 soldiers behind a level 1 fort, every ruler has 5 
     E.beginRound(s);
     sites.push(s.map.terr[s.beacon.tid].name);
     const messages = E.applyTalk(s, turn.talk);
-    verbatim &&= match.coverage[i].clips.every((clip, pid) => messages.some(m => m.pid === pid && m.text?.includes(clip)));
+    const lines = B.dialogue(messages, null, match.coverage[i].clips);
+    verbatim &&= lines.every(({clip, msgId, to}, pid) => {
+      const original = s.messages[msgId];
+      return original.from === pid && original.to === (to ?? -1) && original.text.includes(clip);
+    });
     const events = E.applyOrders(s, turn.orders);
     const march = events.find(e => e.type === 'march');
     legal &&= turn.orders.every((o, pid) => !o.warnings.length && !o.adjusted.length && o.moves.every(m => march.moves.some(x => x.pid === pid && x.from === m.from && x.to === m.to && x.troops === m.troops)));
@@ -275,7 +279,7 @@ for (const [reason, sent, counter, recipient] of [['heist',7,0,0], ['foiled',2,0
   for (const [i, turn] of tape.rounds.entries()) {
     E.beginRound(s);
     const events = E.applyTalk(s, turn.talk);
-    for (const [pid,n] of sheet[i].voices) responses.push(events.filter(e=>e.pid===pid && e.text)[n]);
+    responses.push(...B.dialogue(events, sheet[i].voices));
     const before = B.fork(s);
     E.applyOrders(s, turn.orders);
     const snapshot = JSON.stringify(s);
@@ -321,7 +325,15 @@ for (const [reason, sent, counter, recipient] of [['heist',7,0,0], ['foiled',2,0
   for (const [i,turn] of tape.rounds.entries()) {
     E.beginRound(s);
     const talk = E.applyTalk(s,turn.talk);
-    clips &&= sheet[i].voices.every(([pid,n]) => talk.filter(m=>m.pid===pid && m.text)[n]?.text);
+    const lines = B.dialogue(talk, sheet[i].voices);
+    clips &&= lines.length === 2 && lines.every(({pid,to,msgId,clip,truth}) => {
+      const original = s.messages[msgId];
+      return original.from === pid && original.to === (to ?? -1) && original.text === clip && original.truth === truth;
+    });
+    if (i === 1) check('Siege R2: independent whispers run Ivy → Sol, then Tide → Ember',
+      lines[0].pid === 2 && lines[0].to === 3 && lines[1].pid === 1 && lines[1].to === 0);
+    if (i === 7) check('Siege R8: Ember addresses everyone before Tide whispers to Sol',
+      lines[0].type === 'say' && lines[0].pid === 0 && lines[0].to == null && lines[1].to === 3);
     const ev = E.applyOrders(s,turn.orders), routes = Field.arrivals(ev.find(e=>e.type==='march').moves,ev.filter(e=>e.type==='clash'));
     for (const e of ev.filter(x=>x.type==='battle'||x.type==='clash')) {
       const scene = Field.scene(e,routes);

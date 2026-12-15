@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=15">
+<link rel="stylesheet" href="css/style.css?v=18">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -67,6 +67,7 @@
     </div>
     <div class="top-right">
       <span class="cost" id="cost" hidden></span>
+      <button class="icon-btn" id="btn-log" aria-label="Transcript and rulers"><svg><use href="#i-chat"/></svg></button>
       <button class="ghost-btn" data-act="help"><svg><use href="#i-help"/></svg><span>How it works</span></button>
       <button class="primary-btn small" data-act="setup"><svg><use href="#i-plus"/></svg><span>New battle</span></button>
     </div>
@@ -89,12 +90,12 @@
         <div class="banner" id="banner"></div>
         <button class="key-btn" id="key-btn" aria-label="What the map shows" aria-expanded="false">?</button>
         <div class="legend" id="legend">
-          <span><b class="lg-army">5</b>a ruler's army</span>
-          <span><b class="lg-militia">2</b>neutral militia</span>
-          <span><svg class="lg-crown"><use href="#i-crown"/></svg>capital: take it, take the empire</span>
-          <span><b class="lg-coin"></b>gold mine: pays 3 a round</span>
-          <span><svg class="lg-tower"><use href="#i-tower"/></svg>fort level</span>
+          <span><b class="lg-army">5</b>army (soldiers)</span>
+          <span><svg class="lg-crown"><use href="#i-crown"/></svg>capital</span>
+          <span><b class="lg-coin"></b>gold mine</span>
           <span><svg class="lg-chain"><use href="#i-chain"/></svg>alliance</span>
+          <span class="lg-d"><b class="lg-militia">2</b>neutral militia</span>
+          <span class="lg-d"><svg class="lg-tower"><use href="#i-tower"/></svg>fort level</span>
         </div>
         <div class="tooltip" id="tooltip" hidden></div>
         <div class="orders-bar" id="orders-bar" hidden></div>
@@ -105,8 +106,8 @@
 
     <aside class="side right">
       <div class="sheet-top">
-        <span class="sheet-paused" id="sheet-paused"><svg><use href="#i-pause"/></svg>Paused while you read</span>
-        <button class="sheet-close" data-act="sheet-close" aria-label="Close and keep watching"><span>Back to the game</span><svg><use href="#i-x"/></svg></button>
+        <div class="sheet-tabs" id="sheet-tabs"><button data-tab="feed">Transcript</button><button data-tab="rulers">Rulers</button></div>
+        <button class="sheet-close" data-act="sheet-close" aria-label="Back to the game"><svg><use href="#i-x"/></svg></button>
       </div>
       <div class="feed-head">
         <div class="feed-title">War room<span class="feed-sub">You see everything, including private messages</span></div>
@@ -126,11 +127,6 @@
     </aside>
   </main>
 
-  <nav class="dock" id="dock" aria-label="Match panels">
-    <button data-tab="feed"><svg><use href="#i-chat"/></svg><span>Transcript</span></button>
-    <button data-tab="lies"><svg><use href="#i-mask"/></svg><span>Lies</span><b class="dock-n" id="dock-lies" hidden>0</b></button>
-    <button data-tab="rulers"><svg><use href="#i-users"/></svg><span>Rulers</span></button>
-  </nav>
 
   <div class="home" id="home">
     <div class="home-card">
@@ -155,9 +151,9 @@
   <div id="toasts"></div>
 </div>
 
-<script src="js/engine.js?v=15"></script>
-<script src="js/llm.js?v=15"></script>
-<script src="js/render.js?v=15"></script>
-<script src="js/ui.js?v=15"></script>
+<script src="js/engine.js?v=18"></script>
+<script src="js/llm.js?v=18"></script>
+<script src="js/render.js?v=18"></script>
+<script src="js/ui.js?v=18"></script>
 </body>
 </html>

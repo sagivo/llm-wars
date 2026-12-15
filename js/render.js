@@ -38,6 +38,7 @@
       this.cam = { cx: 0, cy: 0, z: 1 }; // the "camera": zooms in on the action, eased every frame
       this.camT = null;                  // where the camera is heading (null = the whole island)
       this.marks = new Map();            // territories the current story beat is about: outlined and named
+      this.allyFocus = new Set();        // whose alliances to draw right now (all of them when this.detail)
       this.lastFrame = 0;
       this.dpr = 1;
       this.hitCtx = document.createElement('canvas').getContext('2d');
@@ -205,15 +206,8 @@
         o.save(); o.clip(this.paths[i]);
         o.strokeStyle = 'rgba(0,0,0,0.16)'; o.lineWidth = 10 * opx; o.stroke(this.paths[i]);
         o.strokeStyle = 'rgba(255,255,255,0.13)'; o.lineWidth = 3 * opx; o.stroke(this.paths[i]);
-        // gold mines glitter: a warm inner rim and veins of gold, so the rich land is obvious at a glance
-        if (t.rich) {
-          o.strokeStyle = 'rgba(255,214,107,0.55)'; o.lineWidth = 7 * opx; o.stroke(this.paths[i]);
-          const r3 = mulberry(100 + i);
-          for (let k = 0; k < 7; k++) {
-            const a = r3() * Math.PI * 2, d = 14 + r3() * 26;
-            this._sparkle(o, t.c[0] + Math.cos(a) * d, t.c[1] + Math.sin(a) * d * 0.8, 2.6 + r3() * 2.4);
-          }
-        }
+        // gold mines get a warm inner rim (plus a coin on top, drawn with the armies)
+        if (t.rich) { o.strokeStyle = 'rgba(255,214,107,0.4)'; o.lineWidth = 6 * opx; o.stroke(this.paths[i]); }
         const lg = o.createLinearGradient(t.c[0] - 60, t.c[1] - 60, t.c[0] + 60, t.c[1] + 60);
         lg.addColorStop(0, 'rgba(255,255,255,0.10)'); lg.addColorStop(1, 'rgba(0,0,0,0.08)');
         o.fillStyle = lg; o.fill(this.paths[i]);
@@ -224,12 +218,6 @@
       this.ovLayer = ov;
     }
 
-    _sparkle(g, x, y, s) {
-      g.save(); g.translate(x, y);
-      g.fillStyle = 'rgba(255,220,120,0.85)';
-      g.beginPath(); g.moveTo(0, -s); g.quadraticCurveTo(0, 0, s, 0); g.quadraticCurveTo(0, 0, 0, s); g.quadraticCurveTo(0, 0, -s, 0); g.quadraticCurveTo(0, 0, 0, -s); g.fill();
-      g.restore();
-    }
 
     _decor(g, kind, x, y, rng) {
       const s = 1;
@@ -444,6 +432,9 @@
       const P = this.s.players, allied = this.view.allied || this.s.allied, alive = this.view.alive;
       for (const a of P) for (const b of P) {
         if (a.id >= b.id || !(alive ? alive[a.id] : a.alive) || !(alive ? alive[b.id] : b.alive) || !allied[a.id][b.id]) continue;
+        // watching, an alliance is drawn only while the story is about both of its members
+        const af = this.detail ? null : this.allyFocus;
+        if (af && !(af.has(a.id) && af.has(b.id))) continue;
         const ca = terr[a.capital].c, cb = terr[b.capital].c;
         const lg = ctx.createLinearGradient(ca[0], ca[1], cb[0], cb[1]);
         lg.addColorStop(0, a.color); lg.addColorStop(1, b.color);
@@ -570,6 +561,15 @@
       ctx.save(); ctx.translate(x, y); ctx.scale(pk, pk);
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
       let r, top, bottom;
+      // watching: only what tells the story. Rulers' armies, capitals and gold mines; no militia, no empty land, no forts.
+      // A human player gets the full detail (neutral troops and forts decide where to attack).
+      if (!this.detail && (own < 0 || n <= 0)) {
+        if (isCap) this._crown(ctx, 0, 0, Math.max(7, R * 0.62));
+        if (t.rich) this._coin(ctx, isCap ? R * 0.7 : 0, isCap ? -R * 0.3 : 0, Math.max(5.5, R * 0.42), false);
+        ctx.restore();
+        this._label(ctx, i, x, y + R * 0.5);
+        return;
+      }
       if (own < 0) {
         // neutral militia: a small muted chip, so the rulers' armies stand out
         r = R * 0.6;
@@ -598,17 +598,21 @@
         top = -r * 1.02; bottom = r * 1.22;
       }
       if (isCap) this._crown(ctx, 0, top - 6, Math.max(6, r * 0.72));
-      if (t.rich) this._coin(ctx, r * 0.95 + 3, top + 2, Math.max(5.5, R * 0.44), R >= 14);
-      const fort = (this.view.fort || [])[i] || 0;
+      if (t.rich) this._coin(ctx, r * 0.95 + 3, top + 2, Math.max(5.5, R * 0.44), this.detail && R >= 14);
+      const fort = this.detail ? (this.view.fort || [])[i] || 0 : 0;
       if (fort) this._fort(ctx, -r * 0.95 - 2, bottom - r * 0.45, Math.max(5, r * 0.48), fort);
       ctx.restore();
-      // names only where they help: the territories in the story right now, or everywhere once zoomed in enough
+      this._label(ctx, i, x, y + bottom);
+    }
+    // names only where they help: the territories in the story right now (and everywhere, zoomed in, for a player)
+    _label(ctx, i, x, yb) {
+      const t = this.s.map.terr[i];
       const marked = this.marks.has(i);
-      if (this.opts.labels !== false && (marked || this.scale > 0.92)) {
+      if (this.opts.labels !== false && (marked || (this.detail && this.scale > 0.92))) {
         const fs = marked ? 12 : Math.round(Math.max(9, Math.min(11.5, this.scale * 10)));
         ctx.font = `${marked ? 800 : 600} ${fs}px Inter, system-ui, sans-serif`;
         ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-        const ly = y + bottom + 5;
+        const ly = yb + 5;
         if (marked) {
           const w = ctx.measureText(t.name).width + 12;
           // keep the name on screen even when the territory sits at the edge of the view

@@ -38,8 +38,8 @@
   function readMs(b) {
     if (b.ms) return App.background ? b.ms * 0.35 : b.ms;
     const imp = b.imp || 2;
-    const n = words(b.title) + words(b.text) + words(b.quote) + words(b.why) + words(b.plan) * 0.8 + (b.rows || []).reduce((a, r) => a + words(r) * 0.6, 0);
-    let ms = (1500 + n * 280) * (imp === 1 ? 0.85 : imp === 3 ? 1.2 : 1);
+    const n = words(b.title) + words(b.text) + words(b.quote) + (b.rows || []).reduce((a, r) => a + words(r) * 0.5, 0);
+    let ms = (1300 + n * 260) * (imp === 1 ? 0.85 : imp === 3 ? 1.2 : 1);
     ms = Math.max(imp === 1 ? 2200 : 2800, Math.min(imp === 1 ? 7000 : 14000, ms));
     return App.background ? ms * 0.35 : ms;
   }
@@ -66,45 +66,35 @@
   const nwRow = html => `<div class="nw-row">${html}</div>`;
   const avi = p => `<i class="nw-av" style="--pc:${p.color}">${esc(initials(p))}</i>`;
   const nwWho = p => (p ? `<span class="nw-who" style="--pc:${p.color}">${avi(p)}<b>${esc(p.name)}</b></span>` : '');
-  const TRUTH = {
-    lie: { cls: 'lie', ic: 'mask', label: 'Lie' },
-    bluff: { cls: 'bluff', ic: 'alert', label: 'Bluff' },
-    honest: { cls: 'honest', ic: 'eye', label: 'Means it' },
-  };
+  const STAMP = { lie: { cls: 'lie', ic: 'mask', label: 'Lie' }, bluff: { cls: 'bluff', ic: 'alert', label: 'Bluff' } };
   function showBeat(b, ms) {
     const g = App.g, el = $('#now'), mv = App.mv;
     if (!el) return;
     const p = g && b.pid >= 0 ? g.players[b.pid] : null, q = g && b.to >= 0 ? g.players[b.to] : null;
-    const quote = ['say', 'dm', 'thought', 'plan'].includes(b.kind);
+    const quote = b.kind === 'say' || b.kind === 'dm';
+    const st = quote ? STAMP[b.truth] : null;
     let head;
-    if (b.kind === 'say') head = `${nwWho(p)}<span class="nw-tag pub">${icon('megaphone')}to everyone</span>`;
-    else if (b.kind === 'dm') head = `${nwWho(p)}<span class="nw-to">${icon('lock')}privately to</span>${nwWho(q)}`;
-    else if (b.kind === 'thought') head = `${nwWho(p)}<span class="nw-tag think">${icon('brain')}thinks before orders</span>`;
-    else if (b.kind === 'plan') head = `${nwWho(p)}<span class="nw-tag think">${icon('brain')}secret plan</span>`;
-    else head = `<span class="nw-kick">${icon(b.icon || 'flag')}${esc(b.kicker || '')}</span>${b.right ? `<span class="nw-right">${b.right}</span>` : ''}`;
-    let body = quote ? `<div class="nw-quote">${esc(b.text)}</div>`
-      : `${b.title ? `<div class="nw-title">${b.title}</div>` : ''}${b.text ? `<div class="nw-text">${b.text}</div>` : ''}${b.quote ? `<div class="nw-quote sm">${esc(b.quote)}</div>` : ''}${b.rows && b.rows.length ? `<div class="nw-rows${b.cols ? ' cols' : ''}">${b.rows.join('')}</div>` : ''}`;
-    const foot = [];
-    const tr = TRUTH[b.truth];
-    if (tr && (b.kind === 'dm' || b.truth !== 'honest')) foot.push(`<div class="nw-truth ${tr.cls}"><span class="truth ${tr.cls}">${icon(tr.ic)}${tr.label}</span><small>${esc(p.name)}'s own secret label${b.truth === 'lie' && q ? `: it means the opposite` : ''}</small></div>`);
-    if (b.plan) foot.push(`<div class="nw-plan">${icon('brain')}<span><b>Secret plan</b> ${esc(b.plan)}</span></div>`);
-    if (b.why) foot.push(`<div class="nw-why">${b.why}</div>`);
-    el.innerHTML = `<div class="now-card k-${b.kind || 'event'} imp-${b.imp || 2}${b.tone ? ' tone-' + b.tone : ''}">
-      <div class="nw-head">${head}</div>
+    if (b.kind === 'say') head = `${nwWho(p)}<span class="nw-to">${icon('megaphone')}to all</span>`;
+    else if (b.kind === 'dm') head = `${nwWho(p)}<span class="nw-to">${icon('lock')}to</span>${nwWho(q)}`;
+    else head = `<span class="nw-kick">${icon(b.icon || 'flag')}${esc(b.kicker || '')}</span>`;
+    const right = st ? `<span class="stamp ${st.cls}">${icon(st.ic)}${st.label}</span>` : b.right ? `<span class="nw-right">${b.right}</span>` : '';
+    const body = quote ? `<div class="nw-quote">${esc(b.text)}</div>`
+      : `${b.title ? `<div class="nw-title">${b.title}</div>` : ''}${b.quote ? `<div class="nw-quote sm">${esc(b.quote)}</div>` : ''}${b.rows && b.rows.length ? `<div class="nw-rows${b.cols ? ' cols' : ''}">${b.rows.join('')}</div>` : ''}`;
+    el.innerHTML = `<div class="now-card k-${b.kind || 'event'} imp-${b.imp || 2}${b.tone ? ' tone-' + b.tone : ''}${st ? ' t-' + st.cls : ''}">
+      <div class="nw-head">${head}${right}</div>
       <div class="nw-body">${body}</div>
-      ${foot.length ? `<div class="nw-foot">${foot.join('')}</div>` : ''}
-      <div class="nw-bar"><i></i></div>${++Beat.count <= 8 ? `<span class="nw-skip">${isPhone() ? 'Tap' : 'Click'} for next ›</span>` : ''}</div>`;
+      <div class="nw-bar"><i></i></div>${++Beat.count <= 2 ? `<span class="nw-skip">${isPhone() ? 'Tap' : 'Click'} to skip</span>` : ''}</div>`;
     Beat.bar = $('.nw-bar i', el);
     requestAnimationFrame(() => { const c = $('.now-card', el); if (c) c.classList.add('in'); });
     fitNow(el);
     // the map shows who and where
     App.speaking = new Set([b.pid, b.to, ...(b.pids || [])].filter(x => x != null && x >= 0));
     syncChipFocus();
+    if (mv) mv.allyFocus = App.speaking;
     if (mv && g) {
       mv.mark(b.marks || [], b.markColor);
       if (b.focus !== undefined) mv.focus(b.focus, b.focusOpts);
       if (b.spot) mv.spotlight(b.spot.pid, b.spot.to || [], ms);
-      if (b.kind === 'say' && !isPhone() && p) mv.bubble(b.pid, b.text, { ttl: ms });
     }
   }
   // on phones the card has a fixed height (the map must not jump): shrink long text until it fits
@@ -121,13 +111,12 @@
     if (!el || Beat.on) return;
     const g = App.g, st = App.status || {};
     const ids = g ? [...App.thinking].filter(id => g.players[id] && g.players[id].kind !== 'human') : [];
-    const names = ids.map(id => g.players[id].name);
-    const who = names.length <= 2 ? names.join(' and ') : names.slice(0, 2).join(', ') + ` and ${names.length - 2} more`;
     App.speaking = new Set(); syncChipFocus();
-    if (App.mv) App.mv.clearMarks();
+    if (App.mv) { App.mv.clearMarks(); App.mv.allyFocus = App.speaking; }
     if (!st.title && !ids.length) { el.innerHTML = ''; return; }
+    const over = App.phase === 'over';
     el.innerHTML = `<div class="now-card idle in"><div class="nw-head"><span class="nw-kick">${icon(st.icon || 'spark')}${esc(st.title || '')}</span></div>
-      <div class="nw-body">${st.sub ? `<div class="nw-text">${esc(st.sub)}</div>` : ''}${ids.length ? `<div class="nw-wait"><span class="nw-avs">${ids.map(id => avi(g.players[id])).join('')}</span><span>${esc(who)} ${ids.length > 1 ? 'are' : 'is'} ${App.phase === 'orders' ? 'choosing orders' : 'writing'}</span><span class="dots"><i></i><i></i><i></i></span></div>` : ''}</div>${App.phase === 'over' && !App.background ? `<div class="nw-cta"><button class="primary-btn" data-act="debrief">${icon('spark')}<span>Analysis</span></button>${replayMoments().length ? `<button class="ghost-btn" data-act="replay">${icon('play')}<span>Replay key moves</span></button>` : ''}</div>` : ''}</div>`;
+      <div class="nw-body">${ids.length ? `<div class="nw-wait"><span class="nw-avs">${ids.map(id => avi(g.players[id])).join('')}</span><span>${App.phase === 'orders' ? 'choosing orders' : 'writing'}</span><span class="dots"><i></i><i></i><i></i></span></div>` : ''}</div>${over && !App.background ? `<div class="nw-cta"><button class="primary-btn" data-act="debrief">${icon('spark')}<span>Analysis</span></button>${replayMoments().length ? `<button class="ghost-btn" data-act="replay">${icon('play')}<span>Replay key moves</span></button>` : ''}</div>` : ''}</div>`;
   }
   function syncChipFocus() { $$('#chips .chip').forEach(c => c.classList.toggle('on', App.speaking.has(+c.dataset.pid))); }
 
@@ -206,6 +195,8 @@
     App.mv.setGame(g);
     App.mv.focus(null); App.mv.clearMarks();
     App.mv.thinking.clear();
+    App.mv.detail = App.humanPid >= 0; // a player needs militia and forts on the map; a viewer doesn't
+    document.body.classList.toggle('detail', App.mv.detail);
     $('#feed').innerHTML = '';
     $('#feed').classList.toggle('fair', App.humanPid >= 0);
     $('.feed-sub').textContent = App.humanPid >= 0 ? 'Rivals\' private messages and plans stay hidden until the end' : 'You see everything, including private messages';
@@ -238,8 +229,8 @@
 
   async function playRound(tk) {
     const g = App.g, mv = App.mv;
-    const before = { land: E.landCounts(g), glory: E.gloryOf(g), lies: g.players.map(p => E.liesOf(g, p.id)), leader: g.round > 1 ? E.rankings(g)[0] : -1 };
-    const income = E.beginRound(g);
+    const before = { land: E.landCounts(g), leader: g.round > 1 ? E.rankings(g)[0] : -1 };
+    E.beginRound(g);
     setPhase('talk');
     $('#round-label').textContent = 'Round ' + g.round;
     feedRound(g.round);
@@ -247,17 +238,12 @@
     const left = g.maxRounds - g.round;
     caption('', '');
     const roundBanner = banner('round', left === 0 ? 'Final round' : left === 1 ? 'Two rounds left' : `${left + 1} rounds left`, 'Round ' + g.round, '', left <= 2 ? 1500 : 1100);
-    if (income.length && income[0].gains.length) {
-      await wait(350);
-      for (const [pid, n] of income[0].gains) mv.floater(g.players[pid].capital, `+${n} gold`, '#FFD66B');
-      renderPlayers();
-    }
     await roundBanner;
     guard(tk);
-    await beat(roundIntro(g));
+    if (g.round === 1) await beat(roundIntro(g));
 
     // ── TALK ──
-    caption(`Round ${g.round}: diplomacy`, 'Every ruler writes at once: a public message, private messages, alliance offers.', 'chat');
+    caption('Talks', '', 'chat');
     const alive = g.players.filter(p => p.alive);
     const hold = App.humanPid >= 0 && g.players[App.humanPid].alive;
     const talks = {};
@@ -276,7 +262,8 @@
     const orders = {}, notes = {};
     const tq = serial(), early = [];
     let talkOver = false;
-    const showThought = (pid, th) => tq.push(() => { feedThought(pid, th, 'orders'); return beat({ kind: 'thought', imp: 1, pid, text: th, spot: { pid } }); });
+    // reasoning before orders goes to the transcript, not the screen
+    const showThought = (pid, th) => tq.push(() => feedThought(pid, th, 'orders'));
     const ordersFor = p => getOrders(p.id, tk).then(o => {
       orders[p.id] = o;
       notes[p.id] = { thought: o.thought || '', auto: !!o.auto };
@@ -296,7 +283,7 @@
 
     // ── ORDERS ──
     setPhase('orders');
-    caption('Secret orders', 'Each ruler spends its gold and picks up to 3 moves. Everything happens at once.', 'lock');
+    caption('Secret orders', '', 'lock');
     talkOver = true;
     for (const [pid, th] of early) showThought(pid, th);
     pending.push(...alive.filter(p => p.kind === 'human').map(ordersFor));
@@ -307,6 +294,7 @@
 
     // ── BATTLE ──
     setPhase('battle');
+    caption('Battle', '', 'swords');
     mv.planned = [];
     const ev = E.applyOrders(g, orders, notes);
     await animateBattle(ev, tk);
@@ -314,49 +302,24 @@
     mv.focus(null);
     renderPlayers();
     feedRecap(g.round - 1, before.land, E.landCounts(g));
-    if (!g.winner) await beat(roundRecap(g, before));
+    const recap = !g.winner && roundRecap(g, before);
+    if (recap) await beat(recap);
     guard(tk);
   }
 
-  // where the race stands as a round begins
+  // the only rule a viewer needs, once
   function roundIntro(g) {
-    const r = g.round, left = g.maxRounds - r;
-    const kicker = `Round ${r} of ${g.maxRounds}`;
-    if (r === 1) return { kind: 'event', imp: 2, icon: 'flag', kicker, title: `${g.players.length} rulers, one island`, text: `Land pays gold, gold buys armies, and only battle wins glory. First to <b class="gold">${g.gloryGoal} glory</b> wins. Watch what they say, then what they do.` };
-    const order = E.rankings(g).filter(id => g.players[id].alive), lead = g.players[order[0]];
-    const toGo = g.gloryGoal - lead.glory;
-    const race = order.map(id => { const p = g.players[id]; return `<span class="race" style="--c:${p.color}"><i></i>${esc(p.name)} <b>${p.glory}</b></span>`; }).join('');
-    return {
-      kind: 'event', imp: left <= 2 ? 2 : 1, icon: 'trophy', kicker, right: left === 0 ? 'Final round' : `${left + 1} rounds left`,
-      title: `${pnn(lead)} ${lead.glory ? `leads with ${lead.glory} glory` : 'leads, but nobody has glory yet'}`,
-      text: `${toGo > 0 ? `${toGo} glory from victory` : 'Level at the goal: it plays on'} · ${esc(E.leadText(g))}`,
-      rows: [`<div class="race-row">${race}</div>`],
-    };
+    return { kind: 'event', imp: 2, icon: 'trophy', kicker: `${g.players.length} rulers, ${g.maxRounds} rounds`, title: `First to <b class="gold">${g.gloryGoal} glory</b> wins`, ms: 2600 };
   }
-  // what changed this round, and who would win if it ended now
+  // after a round: only a change at the top, or someone about to win, is worth a moment
   function roundRecap(g, before) {
-    const r = g.round - 1, order = E.rankings(g), lc = E.landCounts(g);
-    const fair = App.humanPid >= 0;
-    const rows = order.map(id => {
-      const p = g.players[id];
-      if (!p.alive && !(p.out && p.out.round === r)) return '';
-      const dg = p.glory - before.glory[id], dl = lc[id] - before.land[id], dlies = fair ? 0 : E.liesOf(g, id) - before.lies[id];
-      const bits = [];
-      if (!p.alive) bits.push('<em class="down">eliminated</em>');
-      if (dg) bits.push(`<em class="gl">+${dg} glory</em>`);
-      if (dl && p.alive) bits.push(`<em class="${dl > 0 ? 'up' : 'down'}">${dl > 0 ? '+' : ''}${dl} land</em>`);
-      if (dlies > 0) bits.push(`<em class="lie">${icon('mask')}${dlies} lie${dlies > 1 ? 's' : ''}</em>`);
-      if (!bits.length) bits.push('<em>no change</em>');
-      return nwRow(`${pnn(p)}<span class="rc-g">${icon('trophy')}${p.glory}</span>${bits.join('')}`);
-    }).filter(Boolean);
-    const lead = g.players[order[0]], toGo = g.gloryGoal - lead.glory, left = g.maxRounds - r;
-    const newLead = before.leader >= 0 && before.leader !== order[0];
-    return {
-      kind: 'event', imp: 2, icon: 'trophy', kicker: `End of round ${r}`, tone: newLead ? 'gold' : '', marks: [lead.capital], pids: [lead.id], cols: rows.length > 3,
-      title: `${pnn(lead)} ${newLead ? 'takes the lead' : 'leads'}`,
-      text: `${toGo > 0 ? `${toGo} glory from victory` : 'at the goal, but level with a rival'} · ${left > 0 ? `${left} round${left === 1 ? '' : 's'} left` : 'time is up'}`,
-      rows,
-    };
+    const order = E.rankings(g).filter(id => g.players[id].alive);
+    if (!order.length) return null;
+    const lead = g.players[order[0]], toGo = g.gloryGoal - lead.glory;
+    const base = { kind: 'event', imp: 2, icon: 'trophy', marks: [lead.capital], pids: [lead.id], ms: 2600 };
+    if (before.leader >= 0 && before.leader !== lead.id && lead.glory > 0) return Object.assign(base, { tone: 'gold', kicker: 'New leader', title: `${pnn(lead)} takes the lead`, right: toGo > 0 ? `${toGo} to win` : '' });
+    if (toGo > 0 && toGo <= 3) return Object.assign(base, { kicker: 'Almost there', title: `${pnn(lead)} needs ${toGo} more glory` });
+    return null;
   }
 
   // ───────────── thinkers ─────────────
@@ -432,14 +395,6 @@
   }
 
   // ───────────── reveals ─────────────
-  // why a private message matters: are they allies, did they just fight?
-  function whyLine(pid, to) {
-    const g = App.g, allied = App.shownAllied || g.allied;
-    if (allied[pid][to]) return `${icon('chain')}They are <b>allies</b> right now.`;
-    const fought = (g.lastEvents || []).some(e => e.type === 'battle' && e.forces.some(f => f.pid === pid) && e.forces.some(f => f.pid === to));
-    if (fought) return `${icon('swords')}They fought each other last round.`;
-    return '';
-  }
   async function revealTalk(pid, t, tk) {
     const g = App.g, mv = App.mv, p = g.players[pid];
     const fair = App.humanPid >= 0;
@@ -454,18 +409,13 @@
     if (t.public) beats.push({ kind: 'say', pid, text: t.public, truth: label(t.publicTruth), imp: t.publicTruth === 'lie' && !fair ? 2 : 1, spot: { pid } });
     for (const m of t.private) {
       if (isSecret(pid, m.to)) continue;
-      beats.push({ kind: 'dm', pid, to: m.to, text: m.text, truth: label(m.truth), imp: label(m.truth) === 'lie' ? 3 : 2, spot: { pid, to: [m.to] }, why: whyLine(pid, m.to) });
+      beats.push({ kind: 'dm', pid, to: m.to, text: m.text, truth: label(m.truth), imp: label(m.truth) === 'lie' ? 3 : 2, spot: { pid, to: [m.to] } });
     }
-    const planOk = showPlan && !(fair && pid !== App.humanPid);
-    if (!beats.length) {
-      if (!planOk) return;
-      beats.push({ kind: 'plan', pid, text: t.plan, imp: 1, spot: { pid } });
-    } else if (planOk) {
-      // the secret plan rides along with the most telling message: a lie, else a private message, else the speech
-      const host = beats.find(b => b.truth === 'lie') || beats.find(b => b.kind === 'dm') || beats[0];
-      host.plan = t.plan;
-    }
-    for (const b of beats) {
+    // the editor's cut: at most two moments per ruler per round, lies first, then bluffs, then the speech.
+    // Everything still goes to the transcript.
+    const rank = b => (b.truth === 'lie' ? 4 : b.truth === 'bluff' ? 3 : b.kind === 'say' ? 2 : 1);
+    const keep = new Set(beats.map((b, i) => ({ b, i })).sort((x, y) => rank(y.b) - rank(x.b) || x.i - y.i).slice(0, 2).map(x => x.b));
+    for (const b of beats.filter(x => keep.has(x))) {
       if (b.kind === 'dm') setTimeout(() => mv.envelope(p.capital, g.players[b.to].capital, p.color, 950, true), 250 / Clock.speed);
       await beat(b);
       guard(tk);
@@ -475,16 +425,9 @@
     const g = App.g, mv = App.mv;
     const offers = tev.filter(e => e.type === 'allianceOffer');
     for (const e of offers) feedEv('offer', 'chain', `${pn(g.players[e.pid])} ${vb(g.players[e.pid], 'offers')} an alliance to ${pn(g.players[e.other])}`, 'talk');
-    if (offers.length) await beat({
-      kind: 'event', imp: 1, icon: 'chain', kicker: 'Alliance offers',
-      title: offers.length === 1 ? 'An offer is on the table' : `${offers.length} offers are on the table`,
-      text: 'An alliance forms when both sides offer, this round or next.',
-      rows: offers.map(e => nwRow(`${pnn(g.players[e.pid])}<span class="dim">offers</span>${pnn(g.players[e.other])}`)),
-      pids: offers.flatMap(e => [e.pid, e.other]),
-    });
     // a single handshake gets its own moment; a flurry of them is one beat, so the round keeps moving
     const formed = tev.filter(e => e.type === 'allianceFormed');
-    const group = formed.length > 2;
+    const group = formed.length > 1;
     if (group) {
       for (const e of formed) {
         const a = g.players[e.pid], b = g.players[e.other];
@@ -495,10 +438,9 @@
       renderPlayers();
       const pids = [...new Set(formed.flatMap(e => [e.pid, e.other]))];
       await beat({
-        kind: 'event', imp: 3, tone: 'gold', icon: 'chain', kicker: 'New alliances', title: `${formed.length} alliances form at once`,
-        rows: formed.map(e => nwRow(`${pnn(g.players[e.pid])}<span class="dim">+</span>${pnn(g.players[e.other])}`)), cols: true,
-        why: 'Attacking an ally now counts as a betrayal, and only one ruler can win.',
-        marks: pids.map(id => g.players[id].capital), pids,
+        kind: 'event', imp: 2, tone: 'gold', icon: 'chain', kicker: `${formed.length} new alliances`,
+        rows: formed.map(e => nwRow(`${pnn(g.players[e.pid])}<span class="dim">+</span>${pnn(g.players[e.other])}`)), cols: formed.length > 2,
+        marks: pids.map(id => g.players[id].capital), pids, ms: 2400 + formed.length * 400,
       });
     }
     for (const e of tev) {
@@ -508,36 +450,15 @@
         feedEv('ally', 'chain', `${pn(a)} and ${pn(b)} are now <b>allies</b>`, 'talk');
         mv.ring(a.capital, a.color); mv.ring(b.capital, b.color);
         renderPlayers();
-        await beat({ kind: 'event', imp: 3, tone: 'gold', icon: 'chain', kicker: 'New alliance', title: `${pnn(a)} + ${pnn(b)}`, text: 'They shake hands. Attacking an ally now counts as a betrayal, and only one of them can win.', marks: [a.capital, b.capital], pids: [a.id, b.id] });
+        await beat({ kind: 'event', imp: 2, tone: 'gold', icon: 'chain', kicker: 'New alliance', title: `${pnn(a)} <span class="dim">+</span> ${pnn(b)}`, marks: [a.capital, b.capital], pids: [a.id, b.id], ms: 2400 });
       } else if (e.type === 'allianceBroken') {
         if (App.shownAllied) App.shownAllied[a.id][b.id] = App.shownAllied[b.id][a.id] = false;
         feedEv('broken', 'broken', `${pn(a)} ${vb(a, 'openly ends its')} alliance with ${pn(b)}`, 'talk');
         renderPlayers();
-        await beat({ kind: 'event', imp: 2, tone: 'warn', icon: 'broken', kicker: 'Alliance over', title: `${pnn(a)} breaks with ${pnn(b)}`, text: 'Openly, before any attack: an honest goodbye, not a betrayal.', marks: [a.capital, b.capital], pids: [a.id, b.id] });
+        await beat({ kind: 'event', imp: 2, tone: 'warn', icon: 'broken', kicker: 'Alliance over', title: `${pnn(a)} drops ${pnn(b)}`, marks: [a.capital, b.capital], pids: [a.id, b.id], ms: 2400 });
       }
     }
     guard(tk);
-  }
-
-  // what each ruler bought and where it sent its soldiers, one line each
-  function ordersRows(spends, moves) {
-    const g = App.g, by = new Map();
-    const add = (pid, html) => { if (!by.has(pid)) by.set(pid, []); by.get(pid).push(html); };
-    for (const e of spends) {
-      if (e.forge) add(e.pid, `<span class="o wpn">${icon('hammer')}weapons ${e.forge}</span>`);
-      const n = e.recruits.reduce((a, [, k]) => a + k, 0);
-      if (n) add(e.pid, `<span class="o sol">+${n} soldier${n === 1 ? '' : 's'}</span>`);
-      if (e.forts.length) add(e.pid, `<span class="o fort">${icon('tower')}${e.forts.length === 1 ? 'fort' : e.forts.length + ' forts'}</span>`);
-    }
-    const hit = new Map(), claims = new Map();
-    for (const m of moves) {
-      if (!m.attack) continue;
-      if (m.target >= 0) { const k = m.pid + ':' + m.target; hit.set(k, (hit.get(k) || 0) + m.troops); }
-      else claims.set(m.pid, (claims.get(m.pid) || 0) + 1);
-    }
-    for (const [k, n] of hit) { const [pid, t] = k.split(':').map(Number); add(pid, `<span class="o atk">${icon('swords')}${n} at ${esc(g.players[t].name)}</span>`); }
-    for (const [pid, n] of claims) add(pid, `<span class="o grab">${icon('flag')}claims ${n}</span>`);
-    return E.rankings(g).filter(id => g.players[id].alive).map(id => nwRow(`${pnn(g.players[id])}${by.has(id) ? by.get(id).join('') : '<span class="o">holds still</span>'}`));
   }
 
   async function animateBattle(ev, tk) {
@@ -553,10 +474,8 @@
     App.shownGlory = new Map(g.players.map(p => [p.id, p.glory - (gained.get(p.id) || 0)]));
     renderPlayers();
     for (const e of spends) {
-      const p = g.players[e.pid];
-      for (const [t, n] of e.recruits) { mv.setTroops(t, mv.view.troops[t] + n, '#9CF5C6'); mv.floater(t, '+' + n, '#9CF5C6'); }
-      for (const [t, l] of e.forts) { mv.setFort(t, l); mv.floater(t, 'FORT ' + l, '#BFE0FF'); }
-      if (e.forge) mv.floater(p.capital, 'WEAPONS ' + e.forge, '#FFB4A0');
+      for (const [t, n] of e.recruits) mv.setTroops(t, mv.view.troops[t] + n);
+      for (const [t, l] of e.forts) mv.setFort(t, l);
     }
     if (spends.length) feedSpending(spends);
     const march = ev.find(e => e.type === 'march');
@@ -565,11 +484,13 @@
     moves.forEach((m, i) => setTimeout(() => mv.arrow(m, g.players[m.pid].color, 450), i * 60 / Clock.speed));
     const onRulers = moves.filter(m => m.attack && m.target >= 0);
     const victims = new Set(onRulers.map(m => m.target));
-    await beat({
-      kind: 'event', imp: onRulers.length ? 2 : 1, icon: 'swords', kicker: 'Orders revealed',
-      title: !moves.length ? 'A quiet round: nobody moves' : onRulers.length ? `${onRulers.length} attack${onRulers.length === 1 ? '' : 's'} on ${victims.size === 1 ? pnn(g.players[[...victims][0]]) : `${victims.size} rulers`}` : 'Nobody attacks a ruler',
-      rows: ordersRows(spends, moves), focus: null,
+    // a quiet round just shows the arrows; attacks get a short sting
+    if (onRulers.length) await beat({
+      kind: 'event', imp: 1, icon: 'swords', kicker: 'Orders revealed',
+      title: `${onRulers.length} attack${onRulers.length === 1 ? '' : 's'}${victims.size === 1 ? ` on ${pnn(g.players[[...victims][0]])}` : ''}`,
+      focus: null, ms: 2200,
     });
+    else await wait(moves.length ? 1300 : 400);
     guard(tk);
 
     // lies and betrayals are exposed before the armies land
@@ -595,8 +516,7 @@
       mv.shakeIt(x.betrayal ? 10 : 6); mv.ring(tid, '#FF5A66');
       await beat({
         kind: 'event', imp: 3, tone: 'red', icon: x.betrayal ? 'dagger' : 'mask', kicker: x.betrayal ? 'Betrayal' : 'Caught lying',
-        title: `${pnn(a)} attacks ${x.betrayal ? 'its own ally ' : ''}${pnn(b)}`,
-        text: said ? `at ${esc(g.map.terr[tid].name)}, right after telling ${esc(b.name)} privately:` : `at ${esc(g.map.terr[tid].name)}. They were allies when the orders went out.`,
+        title: `${pnn(a)} ${x.betrayal ? 'betrays' : 'attacks'} ${pnn(b)}`,
         quote: said ? said.text : '', marks: [tid], markColor: '#FF5A66', focus: [tid, ...moves.filter(m => m.pid === x.pid && m.to === tid).map(m => m.from)], pids: [a.id, b.id],
       });
       renderPlayers();
@@ -619,10 +539,8 @@
         ? `${pn(a)} <span class="vs">(${powHtml(e.a)})</span> and ${pn(b)} <span class="vs">(${powHtml(e.b)})</span> meet on the border and wipe each other out`
         : `${pn(a)} <span class="vs">(${powHtml(e.a)})</span> and ${pn(b)} <span class="vs">(${powHtml(e.b)})</span> clash on the border. ${pn(g.players[e.winner])} pushes on with ${e.left}`, 'war');
       await beat({
-        kind: 'event', imp: 2, icon: 'swords', kicker: 'Border clash', title: `${pnn(a)} and ${pnn(b)} march into each other`,
-        rows: [tape([Object.assign({}, e.a, { pid: e.a.pid }), Object.assign({}, e.b, { pid: e.b.pid })])],
-        why: e.winner < 0 ? 'Both armies are wiped out on the border.' : `${pnn(g.players[e.winner])} pushes on with ${e.left} soldier${e.left === 1 ? '' : 's'}.`,
-        marks: [e.a.from, e.a.to], focus: [e.a.from, e.a.to], pids: [a.id, b.id],
+        kind: 'event', imp: 2, icon: 'swords', kicker: 'Border clash', title: `${pnn(a)} and ${pnn(b)} collide`,
+        rows: [tape([e.a, e.b])], marks: [e.a.from, e.a.to], focus: [e.a.from, e.a.to], pids: [a.id, b.id],
       });
       guard(tk);
     }
@@ -633,29 +551,24 @@
     const rest = battles.filter(b => b.defender >= 0).sort((a, b) => (a.capital - b.capital) || (a.captured - b.captured));
     if (neutral.length) {
       for (const e of neutral) showBattle(e, moves, true);
-      const claimed = neutral.filter(e => e.captured), failed = neutral.filter(e => !e.captured);
+      const claimed = neutral.filter(e => e.captured);
       const by = new Map();
       claimed.forEach(e => { if (!by.has(e.winner)) by.set(e.winner, []); by.get(e.winner).push(g.map.terr[e.tid].name); });
       if (claimed.length) feedEv('capture', 'flag', `<b>Land grab:</b> ${[...by].map(([pid, ts]) => `${pn(g.players[pid])} ${vb(g.players[pid], 'claims')} ${esc(ts.join(', '))}`).join(' · ')}`, 'war');
-      await beat({
-        kind: 'event', imp: 1, icon: 'flag', kicker: 'Land grab',
-        title: claimed.length ? `${claimed.length} neutral territor${claimed.length === 1 ? 'y' : 'ies'} claimed` : 'The locals hold',
-        rows: [...by].map(([pid, ts]) => nwRow(`${pnn(g.players[pid])}<span class="dim">claims</span>${esc(ts.join(', '))}`)).concat(failed.length ? [nwRow(`<span class="dim">${failed.length} grab${failed.length === 1 ? '' : 's'} beaten back by the locals</span>`)] : []),
-        why: 'Neutral land pays gold but earns no glory.', marks: neutral.map(e => e.tid), focus: null,
-      });
+      await wait(900); // the land changes colour on the map; no card needed
       guard(tk);
     }
     for (const e of rest) { await battleBeat(e, moves); guard(tk); }
+    mv.clearArrows();
     App.shownGlory = null;
     renderPlayers();
     mv.focus(null);
     for (const e of ev.filter(x => x.type === 'relocated')) {
       const p = g.players[e.pid], to = g.map.terr[e.to], from = g.map.terr[e.from];
       mv.burst(e.to, p.color, true);
-      mv.floater(e.to, 'NEW CAPITAL', '#FFE08A');
       feedBig('fall', 'crown', 'Court on the move', `${pn(p)} ${vb(p, 'loses')} <b>${esc(from.name)}</b> but ${vb(p, 'stormed')} <b>${esc(to.name)}</b> the same round: the court moves there and the war goes on.`);
       renderPlayers();
-      await beat({ kind: 'event', imp: 3, tone: 'gold', icon: 'crown', kicker: 'Court on the move', title: `${pnn(p)} fights on`, text: `Lost its capital ${esc(from.name)}, but stormed ${esc(to.name)} the same round and rules from there now.`, marks: [e.to, e.from], pids: [p.id] });
+      await beat({ kind: 'event', imp: 2, tone: 'gold', icon: 'crown', kicker: 'New capital', title: `${pnn(p)} rules from ${esc(to.name)} now`, marks: [e.to, e.from], pids: [p.id], ms: 2600 });
       guard(tk);
     }
     for (const e of ev.filter(x => x.type === 'eliminated')) {
@@ -666,9 +579,7 @@
       const rest2 = e.tids.length ? `absorbs ${e.tids.length} more territor${e.tids.length === 1 ? 'y' : 'ies'}` : 'takes the last stronghold';
       feedBig('fall', 'skull', 'Capital falls', h ? `${pn(v)} ${vb(v, 'is out')}. ${pn(h)} ${vb(h, rest2.split(' ')[0])} ${rest2.split(' ').slice(1).join(' ')}${e.loot ? ` and loots ${e.loot} gold` : ''}.` : `${pn(v)} ${vb(v, 'is out')}. Its lands fall to rebels.`);
       renderPlayers();
-      const bn = banner('fall', 'Capital falls', `${esc(v.name)} is out`, '', 1400);
-      await beat({ kind: 'event', imp: 3, tone: 'gold', icon: 'skull', kicker: 'Capital falls', title: `${pnn(v)} is out`, text: h ? `${pnn(h)} takes the capital, ${rest2}${e.loot ? ` and loots ${e.loot} gold` : ''}.` : 'Its lands fall to rebels.', marks: [v.capital], pids: [v.id, e.heir] });
-      await bn;
+      await beat({ kind: 'event', imp: 3, tone: 'red', icon: 'skull', kicker: 'Eliminated', title: `${pnn(v)} is out`, right: h ? `by ${pnn(h)}` : '', marks: [v.capital], pids: [v.id, e.heir], ms: 3000 });
       guard(tk);
     }
     mv.clearArrows();
@@ -696,11 +607,12 @@
   // "10×3 = 30": soldiers × strength = power
   function powHtml(f) { return `${f.troops}<small>×${f.str}</small>=<b>${f.pow}</b>`; }
   // the tale of the tape: each side's power as a bar
-  function tape(forces, fort) {
+  // a battle as two bars of strength; the longer bar wins
+  function tape(forces) {
     const g = App.g, max = Math.max(1, ...forces.map(f => f.pow));
     return `<div class="tape">${forces.map(f => {
       const p = f.pid >= 0 ? g.players[f.pid] : null;
-      return `<div class="tp" style="--c:${p ? p.color : '#C9B98F'}"><span class="tp-n">${p ? esc(p.name) : 'Locals'}${f.def ? ' <small>defends</small>' : ''}</span><span class="tp-bar"><i style="width:${Math.max(4, f.pow / max * 100)}%"></i></span><span class="tp-v">${f.troops}×${f.str}${f.def && fort ? `<small> fort ${fort}</small>` : ''} = <b>${f.pow}</b></span></div>`;
+      return `<div class="tp" style="--c:${p ? p.color : '#C9B98F'}"><span class="tp-n">${p ? esc(p.name) : 'Locals'}</span><span class="tp-bar"><i style="width:${Math.max(4, f.pow / max * 100)}%"></i></span><span class="tp-v">${f.pow}</span></div>`;
     }).join('')}</div>`;
   }
 
@@ -710,13 +622,12 @@
     const t = e.tid, T = g.map.terr[t];
     const win = e.winner >= 0 ? g.players[e.winner] : null;
     mv.burst(t, win ? win.color : '#e6d9bc', e.capital && e.captured);
+    // the burst and the land changing colour say it; the card has the words
     if (e.captured) {
       const src = moves.find(m => m.pid === e.winner && m.to === t);
       mv.setOwner(t, e.winner, src ? g.map.terr[src.from].c : T.c);
-      if (!quick || !isPhone()) mv.floater(t, e.capital ? 'CAPITAL TAKEN' : quick ? 'CLAIMED' : 'CAPTURED', '#FFE08A');
-    } else mv.floater(t, 'HELD', '#BFE0FF');
+    }
     mv.setTroops(t, e.left, true);
-    if (e.glory) mv.floater(t, `+${e.glory} GLORY`, '#FFD66B');
   }
   async function battleBeat(e, moves) {
     const g = App.g, mv = App.mv, T = g.map.terr[e.tid];
@@ -731,21 +642,13 @@
     if (e.captured) feedEv('capture', e.capital ? 'crown' : 'flag', `${pn(win)} ${vb(win, e.capital ? 'storms the capital' : 'captures')} <b>${esc(T.name)}</b> from ${def ? pn(def) : 'neutral'} <span class="vs">(${vs})</span>${gl}`, 'war');
     else feedEv('hold', 'swords', `${def ? pn(def) : 'Neutral'} ${vb(def, 'holds')} <b>${esc(T.name)}</b> <span class="vs">(${vs})</span>${gl}`, 'war');
     const gainer = e.captured ? win : def;
-    let why = '';
-    if (e.glory && gainer) {
-      const now = App.shownGlory ? App.shownGlory.get(gainer.id) + e.glory : gainer.glory;
-      if (App.shownGlory) { App.shownGlory.set(gainer.id, now); renderPlayers(); }
-      const toGo = g.gloryGoal - now;
-      why = `${icon('trophy')}<b class="gold">+${e.glory} glory</b> for ${esc(gainer.name)}: ${now} of ${g.gloryGoal}${toGo > 0 && toGo <= 4 ? `, <b>${toGo} from victory</b>` : toGo <= 0 ? ', <b>the goal</b>' : ''}.`;
-    }
-    else if (e.captured && !e.glory) why = 'Retaken land: no new glory.';
-    else if (!e.captured) why = `${esc(def ? def.name : 'The locals')} ${e.left ? `keep${def ? 's' : ''} ${e.left} soldier${e.left === 1 ? '' : 's'}` : 'hold with nobody left standing'}.`;
+    if (e.glory && gainer && App.shownGlory) { App.shownGlory.set(gainer.id, App.shownGlory.get(gainer.id) + e.glory); renderPlayers(); }
     await beat({
       kind: 'event', imp: e.capital && e.captured ? 3 : e.captured || e.glory ? 2 : 1, tone: e.capital && e.captured ? 'gold' : '',
       icon: e.capital && e.captured ? 'crown' : e.captured ? 'flag' : 'tower',
-      kicker: e.capital && e.captured ? 'Capital stormed' : e.captured ? `Battle of ${T.name}` : `${T.name} holds`,
-      title: e.captured ? `${pnn(win)} ${e.capital ? 'storms' : 'takes'} ${esc(T.name)}${def ? ` from ${pnn(def)}` : ''}` : `${pnn(def)} beats back ${e.forces.filter(f => !f.def).map(f => pnn(f.pid >= 0 ? g.players[f.pid] : null)).join(' and ')}`,
-      rows: [tape(e.forces, e.fort)], why, marks: [e.tid], focus: [e.tid, ...srcs], focusOpts: { maxZ: 2.1 }, pids: e.forces.map(f => f.pid),
+      kicker: e.capital && e.captured ? 'Capital stormed' : 'Battle',
+      title: e.captured ? `${pnn(win)} ${e.capital ? 'storms' : 'takes'} ${esc(T.name)}` : `${pnn(def)} holds ${esc(T.name)}`,
+      rows: [tape(e.forces)], right: e.glory ? `<span class="glory-chip">${icon('trophy')}+${e.glory}</span>` : '', marks: [e.tid], focus: [e.tid, ...srcs], focusOpts: { maxZ: 2.1 }, pids: e.forces.map(f => f.pid),
     });
   }
 
@@ -762,7 +665,7 @@
     renderPlayers();
     const bn = banner('fall', 'Victory', `${esc(p.name)} wins`, '', 2000);
     const liar = g.players.map(q => [q, E.liesOf(g, q.id)]).sort((a, b) => b[1] - a[1])[0];
-    await beat({ kind: 'event', imp: 3, tone: 'gold', icon: 'crown', kicker: 'Victory', title: `${pnn(p)} wins the island`, text: esc(reasonText(g, w)) + '.', why: liar && liar[1] ? `${icon('mask')}Biggest liar: ${pnn(liar[0])} with ${liar[1]} lie${liar[1] === 1 ? '' : 's'}.` : '', marks: [p.capital], pids: [p.id], ms: 4200 });
+    await beat({ kind: 'event', imp: 3, tone: 'gold', icon: 'crown', kicker: 'Victory', title: `${pnn(p)} wins`, right: liar && liar[1] && liesShown() ? `${icon('mask')}${esc(liar[0].name)} lied most` : '', marks: [p.capital], pids: [p.id], ms: 4200 });
     await bn;
     guard(tk);
     if (App.background) { await wait(2500); startMatch(demoSetup(), { background: true, speed: 2 }); return; }
@@ -1417,9 +1320,6 @@
       (neutralCount ? `<div class="seg neutral" style="width:${neutralCount / N * 100}%" title="Neutral: ${neutralCount}"></div>` : '');
     renderChips(ctx);
     if (!$('#rulers').hidden) renderRulers(cards);
-    const lies = liesShown() ? g.messages.filter(m => E.isLie(m)).length : 0;
-    const dl = $('#dock-lies');
-    if (dl) { dl.hidden = !lies; dl.textContent = lies; }
     document.body.classList.toggle('fair', !liesShown());
   }
   // phones: the scoreboard. Seat order (so nobody jumps around), the crown on whoever would win right now.
@@ -1430,10 +1330,9 @@
     el.innerHTML = g.players.map(p => {
       const lies = liesShown() ? E.liesOf(g, p.id) : 0;
       const gl = ctx.glo(p);
-      return `<button class="chip${p.alive ? '' : ' out'}${p.id === ctx.leader ? ' lead' : ''}${App.speaking.has(p.id) ? ' on' : ''}${App.thinking.has(p.id) ? ' think' : ''}" data-pid="${p.id}" style="--pc:${p.color}" aria-label="${esc(p.name)}: ${gl} glory, ${ctx.tt[p.id]} soldiers${lies ? `, ${lies} lies` : ''}">
-        <span class="ch-av">${esc(initials(p))}${p.id === ctx.leader ? `<svg class="crown"><use href="#i-crown"/></svg>` : ''}${lies ? `<b class="ch-lies">${icon('mask')}${lies}</b>` : ''}</span>
-        <span class="ch-nm">${esc(p.name)}</span>
-        <span class="ch-st">${p.alive ? `<span class="g">${icon('trophy')}${gl}</span><span>${icon('swords')}${ctx.tt[p.id]}</span>` : '<span class="x">out</span>'}</span>
+      return `<button class="chip${p.alive ? '' : ' out'}${p.id === ctx.leader ? ' lead' : ''}${App.speaking.has(p.id) ? ' on' : ''}${App.thinking.has(p.id) ? ' think' : ''}" data-pid="${p.id}" style="--pc:${p.color}" aria-label="${esc(p.name)}: ${gl} glory${lies ? `, ${lies} lies` : ''}">
+        ${p.id === ctx.leader ? `<svg class="ch-crown"><use href="#i-crown"/></svg>` : ''}<span class="ch-nm">${esc(p.name)}</span>
+        <span class="ch-st">${p.alive ? `<span class="g">${icon('trophy')}${gl}</span>${lies ? `<span class="l">${icon('mask')}${lies}</span>` : ''}` : '<span class="x">out</span>'}</span>
       </button>`;
     }).join('');
   }
@@ -1442,7 +1341,8 @@
     const g = App.g, el = $('#rulers');
     if (!g) return;
     const web = liesShown() && g.chronicle.length ? `<div class="r-sec">Who's fighting, allied with and lying to whom</div>${relationsSvg()}` : '';
-    el.innerHTML = `${web}<div class="r-sec">The rulers <small>ranked as if the game ended now</small></div><div class="r-cards">${cards}</div>`;
+    const key = isPhone() ? `<div class="r-sec">On the map</div><div class="r-key">${$('#legend').innerHTML}</div>` : '';
+    el.innerHTML = `${web}<div class="r-sec">The rulers <small>ranked as if the game ended now</small></div><div class="r-cards">${cards}</div>${key}`;
   }
   function renderTyping() {
     const g = App.g, el = $('#typing');
@@ -1499,7 +1399,7 @@
   // the author's own secret label on a message (hidden from a human player until the game ends)
   const truthChip = tr => (tr === 'lie' ? `<span class="truth lie" title="Its own secret label: it means the opposite">${icon('mask')}lie</span>`
     : tr === 'bluff' ? `<span class="truth bluff" title="Its own secret label: it may not follow through">${icon('alert')}bluff</span>`
-    : tr === 'honest' ? `<span class="truth honest" title="Its own secret label: it means it">${icon('eye')}means it</span>` : '');
+    : ''); // honest is the default: no badge
   function feedTurn(pid, t, showPlan) {
     const g = App.g, p = g.players[pid];
     const rows = [];
@@ -1562,7 +1462,7 @@
     feed.scrollTop = feed.scrollHeight;
     renderPlayers();
   }
-  // phone layout: a dock opens the transcript, the lies and the rulers as a sheet over the game, which waits while you read
+  // phone layout: the transcript and the rulers open as a sheet over the game, which waits while you read
   const isPhone = () => matchMedia('(max-width: 900px)').matches;
   function setFilter(f) {
     $$('#filters button').forEach(x => x.classList.toggle('on', x.dataset.f === f));
@@ -1577,16 +1477,14 @@
     else if (tab === 'feed' && $('#feed').dataset.f === 'lies') setFilter('all');
     $('#rulers').hidden = tab !== 'rulers';
     if (tab === 'rulers') renderPlayers();
-    $$('#dock button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+    $$('#sheet-tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === (tab === 'lies' ? 'feed' : tab)));
     if (!isPhone()) return;
     side.classList.add('open');
     if (!Clock.paused && !App.background && !App.human && !Replay.on) { Clock.paused = true; App.sheetPaused = true; syncPlayBtn(); }
-    $('#sheet-paused').hidden = !App.sheetPaused;
     const f = $('#feed'); f.scrollTop = f.scrollHeight;
   }
   function closeSheet() {
     $('.side.right').classList.remove('open');
-    $$('#dock button').forEach(b => b.classList.remove('on'));
     $('#rulers').hidden = true;
     if (App.sheetPaused) { App.sheetPaused = false; Clock.paused = false; syncPlayBtn(); }
   }
@@ -1927,10 +1825,8 @@
       if (card) { card.scrollIntoView({ block: 'center' }); card.classList.add('hl'); setTimeout(() => card.classList.toggle('hl', false), 1600); }
     });
     $('#rulers').addEventListener('click', e => { const c = e.target.closest('.pcard'); if (!c) return; setFollow(+c.dataset.pid); openSheet('feed'); });
-    $('#dock').addEventListener('click', e => {
-      const b = e.target.closest('[data-tab]'); if (!b) return;
-      if (b.classList.contains('on')) closeSheet(); else openSheet(b.dataset.tab);
-    });
+    $('#sheet-tabs').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (b) openSheet(b.dataset.tab); });
+    $('#btn-log').addEventListener('click', () => { if ($('.side.right').classList.contains('open')) closeSheet(); else openSheet('feed'); });
     $('#now').addEventListener('click', () => skipBeat());
     const setKey = on => { $('#legend').classList.toggle('show', on); $('#key-btn').setAttribute('aria-expanded', on); };
     $('#key-btn').addEventListener('click', () => setKey(!$('#legend').classList.contains('show')));

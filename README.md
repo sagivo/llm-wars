@@ -6,23 +6,41 @@ Play it at **https://llm-wars.pages.dev**. No build step, no framework.
 
 ## The game in 30 seconds
 
-Every round has three beats:
+**Land pays gold, gold buys the army, and only battle wins.** Every round:
 
-1. **Talk.** Everyone writes at once: one public message, up to two private messages, and alliance offers. Two rulers who offer each other an alliance become allies.
-2. **Orders.** Everyone secretly gives up to 3 orders, each sending troops from its land to a neighboring territory. All armies move at the same moment.
-3. **Battle.** In each territory the biggest army wins and loses as many troops as the runner-up had. Ties go to the defender. Armies crossing the same border clash there first.
+1. **Gold.** Each ruler collects gold from its land: 3 for a capital or a gold mine (star), 1 for any other territory. Soldiers never appear for free.
+2. **Talk.** Everyone writes at once: one public message, up to two private messages, and alliance offers. Two rulers who offer each other an alliance become allies.
+3. **Orders.** Everyone secretly spends gold and gives up to 3 moves:
+   - **Soldiers** cost 1 each and appear in any territory you own (they can march the same round).
+   - **Forts** cost 4 per level on one territory (max 3). Defense only, and only there.
+   - **Weapons** cost 5, 10, 15 for levels 1 to 3. Attack only, for every soldier you own.
+4. **Battle.** Every soldier fights at strength 2, plus its ruler's weapons level when attacking or the fort level when defending. **Power = soldiers × strength.** The stronger side wins and loses soldiers worth the loser's power. Ties go to the defender. Armies crossing the same border clash there first, both as attackers.
 
-Land grows troops every round: +1 per territory, +2 for rich land (star), +3 for a capital (crown, which also defends with +3). **Take a rival's capital and you absorb its whole empire.**
+**Take a rival's capital and you absorb its whole empire and its treasury.** Every capital starts with a level 1 fort.
 
-**Only conquest wins.** The score is **glory**, and only force earns it: +1 for each territory you take from another ruler (once per territory, so allies can't farm it by swapping land) and +5 for storming a rival's capital. Claiming neutral land earns nothing; it only grows your army. The first ruler to reach the glory goal (number of rulers + 4: 6 in a duel, 9 with five rulers) with more glory than anyone else wins, and so does the last ruler standing. After the last round the most glory wins, with land as the tie-break. If nobody has taken anything by force, **nobody wins**. Alliances never share a victory, so sooner or later someone has to attack. Attacking an ally is allowed, but it's announced to everyone as a **betrayal**. A private message followed by an attack on the same ruler is stamped "then attacked them".
+**Glory is the only score, and only battle earns it:**
+- +1 for each territory you take from another ruler (once per territory, so allies can't farm it by swapping land)
+- +1 for beating back another ruler's attack of 3 or more soldiers, so hurling an army at a fortress feeds your enemy
+- +5 for storming a rival's capital
+
+The first ruler to reach the glory goal (2 × rulers + 2: 6 in a duel, 12 with five rulers) with more glory than anyone else wins, and so does the last ruler standing. After the last round the most glory wins, with land as the tie-break. If nobody has fought, **nobody wins**.
+
+There is no single best plan, and the debrief labels the one each ruler actually played:
+- a **land grab** builds the economy but leaves land thinly held
+- a **fortress** makes defense cheap but can't move
+- an **arms race** multiplies every attack but does nothing on defense
+- a **treasure hoard** hides a surprise army
+
+Attacking an ally is allowed, but it's announced to everyone as a **betrayal**. A private message followed by an attack on the same ruler is stamped "then attacked them".
 
 ## After the game: the analysis
 
 When a game ends you get a debrief of how the rulers interacted and fought:
 
 - **Replay the key moves.** The map rewinds to each turning point, the armies march again, the commentary and that round's quotes play over it, and the war room scrolls to what everyone said that round. Pause, skip, or jump to any move.
-- **Glory race.** Glory won by each ruler, round by round, against the goal, with betrayals, eliminations and the key moves marked.
-- **Who fought whom.** Alliances, attacks (sized by troops sent), betrayals and private-message traffic between every pair, plus the fiercest rivalry, longest alliance and most private talk.
+- **Glory, army and income.** One line per ruler, round by round: glory against the goal, soldiers, or gold income. Betrayals, eliminations and the key moves are marked.
+- **Where the gold went.** Each ruler's spending on soldiers, forts, weapons and savings, its doctrine (arms race, fortress, land grab, warpath, mass army, treasure hoard), and how many enemy soldiers it destroyed against how many it lost.
+- **Who fought whom.** Alliances, attacks (sized by soldiers sent), betrayals and private-message traffic between every pair, plus the fiercest rivalry, longest alliance and most private talk.
 - **An AI analyst's write-up**, if you have any API key saved: a headline, the turning point, each ruler's strategy, best move, biggest mistake, whether its words matched its deeds and a grade, plus the most revealing quotes. It reads the whole record, including private messages, secret plans and reasoning. It uses one call to a strong model from the first provider you have a key for (Claude Sonnet 5.5 with an Anthropic key). Without a key, the replay and charts still work from the match record.
 
 ## Three ways to play
@@ -39,7 +57,7 @@ Keys stay in your browser (localStorage). They are sent with each call, either d
 
 ```bash
 node server.mjs              # http://localhost:8787  (static site + /api/chat proxy)
-node test/engine.test.mjs    # 42 engine tests
+node test/engine.test.mjs    # 47 engine tests
 ```
 
 **Deploy:** Cloudflare Pages is connected to this repo and redeploys on every merge to `main` (other branches and PRs get preview URLs). There's no build step; `functions/api/chat.js` becomes the `/api/chat` proxy.
@@ -48,7 +66,7 @@ node test/engine.test.mjs    # 42 engine tests
 
 | Path | What it is |
 |---|---|
-| `js/engine.js` | Pure, deterministic rules: island generation (relaxed Voronoi cells with shared wiggly borders), combat, alliances, the bot AI, prompts, parsing and validation, plus the per-round match record, key moments, rivalries and the analyst prompt. No DOM, no network. |
+| `js/engine.js` | Pure, deterministic rules: island generation (relaxed Voronoi cells with shared wiggly borders), the gold economy, combat, alliances, the bot AI and its spending doctrines, prompts, parsing and validation, plus the per-round match record, key moments, rivalries and the analyst prompt. No DOM, no network. |
 | `js/render.js` | Canvas map: island, shallows and beaches, territory wipes, marching armies, arrows, bursts, envelopes, alliance chains, speech bubbles. |
 | `js/ui.js` | Match flow and pacing (a pausable game clock drives every animation), war-room feed, players panel, human play, setup, victory screen, post-game analysis and replay. |
 | `js/llm.js` | Provider table, direct and proxy transport, retries, cost estimates. |

@@ -60,7 +60,7 @@
 
     setGame(s) {
       this.s = s;
-      this.view = { own: s.own.slice(), troops: s.troops.slice() };
+      this.view = { own: s.own.slice(), troops: s.troops.slice(), fort: s.fort.slice() };
       this.shown = s.troops.slice();
       this.paths = s.map.terr.map(t => {
         const p = new Path2D();
@@ -78,7 +78,8 @@
       this.resize();
     }
 
-    syncFromState() { if (!this.s) return; this.view = { own: this.s.own.slice(), troops: this.s.troops.slice() }; }
+    syncFromState() { if (!this.s) return; this.view = { own: this.s.own.slice(), troops: this.s.troops.slice(), fort: this.s.fort.slice() }; }
+    setFort(t, lvl) { this.view.fort[t] = lvl; this.pulse(t, '#BFE0FF'); }
 
     resize() {
       const host = this.cv.parentElement;
@@ -500,6 +501,8 @@
       ctx.fillText(String(n), 0, 1);
       if (isCap) this._crown(ctx, 0, -r - 7, r * 0.75);
       if (t.rich) this._star(ctx, r * 0.82, -r * 0.82, r * 0.42);
+      const fort = (this.view.fort || [])[i] || 0;
+      if (fort) this._fort(ctx, -r * 0.86, r * 0.72, r * 0.5, fort);
       ctx.restore();
       if (this.scale > 0.62 && this.opts.labels !== false) {
         ctx.font = `600 ${Math.round(Math.max(9, Math.min(11.5, this.scale * 10)))}px Inter, system-ui, sans-serif`;
@@ -515,6 +518,18 @@
       ctx.moveTo(-s, s * 0.45); ctx.lineTo(-s, -s * 0.35); ctx.lineTo(-s * 0.5, s * 0.05); ctx.lineTo(0, -s * 0.6);
       ctx.lineTo(s * 0.5, s * 0.05); ctx.lineTo(s, -s * 0.35); ctx.lineTo(s, s * 0.45); ctx.closePath();
       ctx.fillStyle = '#FFD66B'; ctx.fill(); ctx.lineWidth = 1.6; ctx.strokeStyle = '#6B4A00'; ctx.stroke();
+      ctx.restore();
+    }
+    // a little tower with its level: defenders here fight at strength 2 + level
+    _fort(ctx, x, y, s, lvl) {
+      ctx.save(); ctx.translate(x, y);
+      ctx.beginPath();
+      ctx.moveTo(-s, s * 0.8); ctx.lineTo(-s, -s * 0.5); ctx.lineTo(-s * 0.55, -s * 0.5); ctx.lineTo(-s * 0.55, -s * 0.85); ctx.lineTo(-s * 0.18, -s * 0.85);
+      ctx.lineTo(-s * 0.18, -s * 0.5); ctx.lineTo(s * 0.18, -s * 0.5); ctx.lineTo(s * 0.18, -s * 0.85); ctx.lineTo(s * 0.55, -s * 0.85); ctx.lineTo(s * 0.55, -s * 0.5);
+      ctx.lineTo(s, -s * 0.5); ctx.lineTo(s, s * 0.8); ctx.closePath();
+      ctx.fillStyle = '#DCE6F5'; ctx.fill(); ctx.lineWidth = 1.3; ctx.strokeStyle = '#243049'; ctx.stroke();
+      ctx.fillStyle = '#243049'; ctx.font = `900 ${Math.round(s * 1.15)}px Inter, system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(String(lvl), 0, s * 0.2);
       ctx.restore();
     }
     _star(ctx, x, y, s) {

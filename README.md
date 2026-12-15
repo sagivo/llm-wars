@@ -37,21 +37,21 @@ Attacking an ally is allowed, but it's announced to everyone as a **betrayal**. 
 
 The screen is built to be watched like TV, phone first, and shows only what tells the story:
 
-- **A scoreboard, a map and one caption.** The scoreboard has each ruler's name, glory and lies told, with a crown on whoever would win right now. The map shows the rulers' armies (soldiers under a banner, with the head count), capitals, gold mines, and an alliance line only while the story is about both allies. The caption under it shows one moment at a time: who said what to whom, an alliance, a battle, an elimination.
+- **A scoreboard, a map and one caption.** The scoreboard has each ruler's name, glory and lies told, with a crown on whoever would win right now. The map shows the rulers' armies (one figure for every soldier, so you see an army's size instead of reading a number), capitals, gold mines (three coins for the three gold they pay), and an alliance line only while the story is about both allies. The caption under it shows one moment at a time: who said what to whom, an alliance, a battle, an elimination.
 - **Edited like a broadcast.** Each ruler gets at most two moments per round, lies first, then bluffs, then its public speech. Routine pitches, secret plans, spending and quiet orders stay in the transcript. A round takes about half a minute at 1×. Tap the caption to skip ahead, or play at 2× or 4×.
 - **Lies are stamped.** Every message carries the sender's own secret label (honest, bluff or lie), and lies get a red LIE stamp. A whisper followed by an attack on the same ruler counts as a lie even if the model never admitted it, and a "Caught lying" card replays the exact words right before the armies land.
 - **The camera follows the action.** Battles zoom in before the blow lands, and the scoreboard counts glory up one battle at a time so it never spoils the round.
 - **Everything else is one tap away.** The chat button opens the full transcript (with a Lies filter) and the rulers: who is fighting, allied with and lying to whom, plus the map key. The game pauses while it's open.
 
-When you play yourself, the map adds neutral militia and fort levels, since you need them to plan attacks.
+When you play yourself, the map adds neutral militia and fort levels (one turret per level), since you need them to plan attacks. Hover or tap a territory for the exact numbers.
 
 On a desktop the same beats play over the map, with the rulers on the left and the transcript on the right.
 
 **Map styles.** The palette button in the top bar switches how the island is drawn, with a live preview of each style. Your choice is remembered, and `?theme=<id>` in the URL picks one directly:
 
-- **Medieval** (default): a painted landscape with forests, hills, snowy peaks, lakes, rivers, roads and farmland. Towns grow walls and towers as they are fortified, capitals are castles flying their ruler's banner, and armies are ranks of soldiers.
-- **Parchment**: the same land inked on an old map, with wax seals for armies.
-- **Classic**: the original flat look, with shields and counters.
+- **Medieval** (default): a painted landscape with forests, hills, snowy peaks, lakes, rivers, roads and farmland. Towns grow walls and towers as they are fortified, capitals are castles flying their ruler's banner, and armies stand one soldier per soldier: ranks of five, with big armies in companies of five side by side. Marching armies and planned attacks show every soldier sent.
+- **Parchment**: the same land inked on an old map, with painted wooden pieces for armies, one per soldier.
+- **Classic**: the original flat look, with numbered shields.
 
 The landscape is generated from the island's seed, so it's identical for everyone watching the same match. It's scenery only: the rules never look at it.
 

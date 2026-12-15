@@ -1,5 +1,5 @@
 /* Parchment: an old cartographer's chart. Ink coastlines with water-lines, hatched peaks, ink forests,
- * realms washed in watercolor, and armies as wax seals stamped with their head count.
+ * realms washed in watercolor, and armies as painted wooden pieces on the chart, one for every soldier.
  *
  * It extends 'medieval' and only overrides the art: the march, battle and messenger effects, arrows and
  * alliance links all come from the parent theme. A good starting point for a theme of your own.
@@ -13,30 +13,11 @@
   const smooth = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
   function ellipse(ctx, x, y, rx, ry) { ctx.beginPath(); ctx.ellipse(x, y, Math.max(0.01, rx), Math.max(0.01, ry), 0, 0, TAU); }
 
-  // a wax seal: a blobby disc in the ruler's color with the number pressed into it
-  function seal(ctx, r, col, dark, txt, fs, seed, rim) {
-    const rnd = mulberry(seed), pts = [];
-    for (let i = 0; i < 14; i++) { const a = i / 14 * TAU, k = 1 + (rnd() - 0.5) * 0.16; pts.push([Math.cos(a) * r * k, Math.sin(a) * r * k]); }
-    ctx.fillStyle = 'rgba(40,25,10,0.35)'; ctx.save(); ctx.translate(1, 1.8); smoothClosed(ctx, pts); ctx.fill(); ctx.restore();
-    smoothClosed(ctx, pts);
-    const g = ctx.createRadialGradient(-r * 0.35, -r * 0.4, r * 0.1, 0, 0, r * 1.1);
-    g.addColorStop(0, shade(col, 0.25)); g.addColorStop(0.6, col); g.addColorStop(1, dark);
-    ctx.fillStyle = g; ctx.fill();
-    ctx.lineWidth = 1; ctx.strokeStyle = rim || rgba(dark, 0.9); ctx.stroke();
-    ctx.lineWidth = Math.max(1, r * 0.09); ctx.strokeStyle = 'rgba(0,0,0,0.22)'; ellipse(ctx, 0, 0, r * 0.74, r * 0.74); ctx.stroke();
-    ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.beginPath(); ctx.arc(0, 0, r * 0.74, Math.PI * 1.05, Math.PI * 1.6); ctx.stroke();
-    if (txt != null) {
-      ctx.font = `800 ${fs}px ${M.SERIF}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillText(txt, 0.6, fs * 0.08 + 1);
-      ctx.fillStyle = 'rgba(255,248,232,0.96)'; ctx.fillText(txt, 0, fs * 0.08);
-    }
-  }
-
   MapThemes.register({
     id: 'parchment',
     extends: 'medieval',
     name: 'Parchment',
-    blurb: "An old cartographer's chart: inked coasts and peaks, watercolor realms, wax-seal armies.",
+    blurb: "An old cartographer's chart: inked coasts and peaks, watercolor realms, wooden army pieces.",
     swatch: ['#EADBB4', '#4A3420', '#B5654A'],
     backdrop: '#CDBB8E',
     dim: '#3B2A16', dimAlpha: 0.34,
@@ -232,39 +213,43 @@
       });
       ctx.setLineDash([]);
     },
-    // the town as a little drawing, the army as a wax seal with its head count
+    // the town as a little drawing, the army as wooden pieces set out before it, one per soldier
     drawSite(ctx, v, site) {
       const { x, y, R, own, n, isCap, t, pk } = site;
-      const u = R / 11 * 0.8, P = own >= 0 ? v.s.players[own] : null;
+      const u = R / 11 * 0.8, ua = R / 11 * 1.1, P = own >= 0 ? v.s.players[own] : null;
       const showArmy = n > 0 && (own >= 0 || v.detail);
       ctx.save(); ctx.translate(x, y); ctx.scale(pk, pk);
-      const ty = showArmy ? -0.5 * R : 0.15 * R;
+      const F = showArmy ? M.formation(n) : null, depth = F ? F.depth * ua * F.sc : 0;
+      const feet = 0.55 * R + depth * 0.3, ty = showArmy ? -0.42 * R - depth * 0.62 : 0.15 * R;
       ctx.save(); ctx.translate(0, ty);
       const topY = this.drawTown(ctx, v, site, u, P) + ty;
       ctx.restore();
-      if (t.rich) coin(ctx, 11 * u, ty - 4 * u, Math.max(4.5, R * 0.36));
+      if (t.rich) M.coins(ctx, 11 * u, ty - 4 * u, Math.max(3.4, R * 0.27), 3);
       if (isCap) { const cs = Math.max(5.5, R * 0.42); crown(ctx, 0, topY - cs * 0.8, cs, '#E9B949', INK); }
-      if (v.detail && site.fort) MapThemes.util.fortIcon(ctx, -12 * u, ty - 2 * u, Math.max(4.5, R * 0.36), site.fort);
       let bottom = ty + 3 * u;
       if (showArmy) {
-        const fs = Math.round(Math.max(11, R * 0.88) * (n >= 100 ? 0.8 : 1)), r = Math.max(fs * 0.95, R * (0.85 + Math.min(0.4, Math.sqrt(n) * 0.06)));
-        const sy = 0.42 * R;
-        ctx.save(); ctx.translate(0, sy);
-        if (P) seal(ctx, r, P.color, P.dark, String(n), fs, site.i * 31 + 7, isCap ? '#C99A2E' : null);
-        else seal(ctx, r * 0.85, '#9C8A68', '#5E5038', String(n), Math.round(fs * 0.9), site.i * 31 + 7);
+        ctx.save(); ctx.translate(0, feet);
+        this.drawArmy(ctx, v, n, ua, P ? P.color : '#A8977A', P ? P.dark : '#5E5038', { banner: !!P });
         ctx.restore();
-        bottom = sy + r + 2;
-      } else if (v.detail && own >= 0) {
-        ctx.save(); ctx.translate(0, 0.42 * R); seal(ctx, R * 0.6, shade(P.color, 0.35), P.color, '0', Math.round(R * 0.65), site.i); ctx.restore();
-        bottom = 0.42 * R + R * 0.6 + 2;
+        bottom = feet + 2.5 * ua;
       }
+      // a player sees the fort level as that many turrets, drawn over the army so it is never hidden
+      if (v.detail && site.fort) M.turrets(ctx, -12 * u, ty - 1.5 * u, Math.max(4, R * 0.32), Math.min(3, site.fort));
       ctx.restore();
       site.bottom = bottom;
     },
-    legendIcon(ctx, kind, s) {
-      if (kind === 'army') { ctx.save(); ctx.translate(s / 2, s / 2); seal(ctx, s * 0.44, '#3E8BFF', '#1F4FA8', '5', Math.round(s * 0.5), 3); ctx.restore(); }
-      else if (kind === 'militia') { ctx.save(); ctx.translate(s / 2, s / 2); seal(ctx, s * 0.38, '#9C8A68', '#5E5038', '2', Math.round(s * 0.42), 5); ctx.restore(); }
-      else MapThemes.get('medieval').legendIcon.call(this, ctx, kind, s);
+    // a painted wooden army piece, like the ones pushed around a campaign map
+    figure(ctx, u, col, dark) {
+      ctx.fillStyle = 'rgba(50,32,14,0.32)'; ellipse(ctx, 0.7 * u, 0.25 * u, 2.9 * u, 1.05 * u); ctx.fill();
+      ctx.lineWidth = 0.5 * u; ctx.strokeStyle = rgba(INK, 0.9);
+      ellipse(ctx, 0, -0.6 * u, 2.5 * u, 1 * u); ctx.fillStyle = dark; ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-2.1 * u, -0.9 * u); ctx.quadraticCurveTo(-1.1 * u, -3.8 * u, -1.35 * u, -6.5 * u);
+      ctx.lineTo(1.35 * u, -6.5 * u); ctx.quadraticCurveTo(1.1 * u, -3.8 * u, 2.1 * u, -0.9 * u); ctx.closePath();
+      ctx.fillStyle = col; ctx.fill(); ctx.stroke();
+      ctx.fillStyle = rgba(dark, 0.45); ctx.beginPath(); ctx.moveTo(0.5 * u, -0.9 * u); ctx.lineTo(2.1 * u, -0.9 * u); ctx.quadraticCurveTo(1.1 * u, -3.8 * u, 1.35 * u, -6.5 * u); ctx.lineTo(0.5 * u, -6.5 * u); ctx.closePath(); ctx.fill();
+      ellipse(ctx, 0, -6.7 * u, 1.95 * u, 0.8 * u); ctx.fillStyle = col; ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.arc(0, -8.75 * u, 1.6 * u, 0, TAU); ctx.fillStyle = col; ctx.fill(); ctx.stroke();
+      ctx.fillStyle = 'rgba(255,250,235,0.4)'; ellipse(ctx, -0.6 * u, -9.3 * u, 0.55 * u, 0.42 * u); ctx.fill();
     },
   });
 })();

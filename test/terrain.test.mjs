@@ -100,6 +100,22 @@ console.log('map themes');
   MT.register({ id: 'test-tiny', extends: 'parchment', name: 'Tiny', blurb: 'x', palette: { neutral: '#123456' } });
   const tiny = MT.get('test-tiny');
   check('a three-level theme resolves through its whole chain', tiny.drawSite === par.drawSite && tiny.fx.env === med.fx.env && tiny.palette.neutral === '#123456' && tiny.palette.paper === par.palette.paper);
+  // armies are drawn one figure per soldier: count the figures a theme actually draws
+  const noop = new Proxy(function () {}, { get: (_, k) => (k === 'measureText' ? () => ({ width: 10 }) : noop), set: () => true, apply: () => noop });
+  const F = ctx.MapThemes.util.medieval.formation;
+  let drawn = [], shape = [];
+  for (let n = 0; n <= 80; n++) {
+    let count = 0;
+    MT.register({ id: 'test-count', extends: 'parchment', name: 'Count', blurb: 'x', figure() { count++; } });
+    MT.get('test-count').drawArmy(noop, { rt: 0 }, n, 1, '#336699', '#112233', { banner: true, bob: i => i % 2 });
+    if (count !== n) drawn.push(`${n}→${count}`);
+    const f = F(n), ranks = new Set(f.pts.map(p => p[2])).size;
+    if (f.pts.length !== n || (n <= 20 && f.cols > 5) || ranks > 4 || f.cols % 5 && n > 5) shape.push(`${n}: ${f.cols}×${f.rows}`);
+  }
+  check('an army of n soldiers is drawn as exactly n figures (0 to 80)', drawn.length === 0, drawn.slice(0, 6).join(', '));
+  check('formations stay countable: ranks of 5 up to 20 soldiers, companies of 5, at most 4 ranks deep', shape.length === 0, shape.slice(0, 6).join(', '));
+  const four = F(4), seven = F(7);
+  check('a small army stands in one rank; the short rank is at the back', four.rows === 1 && seven.pts.filter(p => p[2] === 0).length === 5 && seven.pts.filter(p => p[2] === 1).length === 2);
   let loop = false; MT.register({ id: 'loop-a', extends: 'loop-b' }); MT.register({ id: 'loop-b', extends: 'loop-a' });
   try { MT.get('loop-a'); } catch { loop = true; }
   check('an inheritance loop is reported instead of hanging', loop);

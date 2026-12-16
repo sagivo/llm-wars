@@ -244,10 +244,32 @@
     }
     return out.join(' ') || model;
   }
+  // Seat names: the lab's brand when it fields one model (ChatGPT, Gemini, Grok…), Claude models by their own name
+  // (Sonnet 5.5, Haiku 5.5), the model name when a lab fields several, and the seat's colour on top if two seats run the same model.
+  const BRAND = { openai: 'ChatGPT', google: 'Gemini', xai: 'Grok', deepseek: 'DeepSeek', meta: 'Llama', qwen: 'Qwen', mistral: 'Mistral', moonshot: 'Kimi' };
+  function modelName(ref) {
+    const m = prettyModel(ref);
+    if (LLM.labOf(ref) !== 'anthropic') return m;
+    const rest = m.replace(/^Claude\s+/i, '');
+    const old = rest.match(/^([\d.]+)\s+(.+)$/); // "3.5 Sonnet" -> "Sonnet 3.5"
+    return old ? `${old[2]} ${old[1]}` : rest || m;
+  }
+  function seatNames(seats) {
+    const ai = seats.map(s => (s.kind === 'llm' ? s.model : null));
+    const labs = {}, models = {};
+    ai.forEach(ref => { if (ref) { const l = LLM.labOf(ref), n = modelName(ref); labs[l] = (labs[l] || 0) + 1; models[n] = (models[n] || 0) + 1; } });
+    return seats.map((s, i) => {
+      if (s.kind === 'human') return 'You';
+      if (s.kind === 'bot') return E.BOT_NAMES[i];
+      const lab = LLM.labOf(s.model), n = modelName(s.model);
+      if (BRAND[lab] && labs[lab] === 1) return BRAND[lab];
+      return models[n] > 1 ? `${n} ${E.COLORS[i].name}` : n;
+    });
+  }
   function initials(p) {
     if (p.kind === 'human') return 'YOU';
-    const t = p.name.split(/\s+/);
-    return (t[0][0] + (t[1] ? t[1][0] : t[0][1] || '')).toUpperCase();
+    const t = p.name.split(/\s+/), last = t.length > 2 ? t[t.length - 1] : t[1];
+    return (t[0][0] + (last ? last[0] : t[0][1] || '')).toUpperCase();
   }
   function subtitle(p) {
     if (p.kind === 'human') return 'Human player';
@@ -288,10 +310,10 @@
     const mirror = setup.seats.length === 2 && setup.seats.every(s => s.kind === 'llm' && s.model === setup.seats[0].model);
     const houses = setup.seats.length === 4 && setup.seats.every(s => s.kind === 'llm' && s.model === window.FourCrowns.model);
     App.mirror = mirror;
-    const used = {};
+    const used = {}, names = seatNames(setup.seats);
     const players = setup.seats.map((s, i) => {
-      let name = s.kind === 'human' ? 'You' : s.kind === 'bot' ? E.BOT_NAMES[i] : prettyModel(s.model);
-      if (mirror) name = (App.recording || window.FeaturedMatch).names[i];
+      let name = names[i];
+      if (mirror && App.recording) name = App.recording.names[i]; // the recorded duel's narration calls them by name
       if (houses) name = E.HOUSES[i].name;
       used[name] = (used[name] || 0) + 1;
       if (used[name] > 1) name += ' ' + ['', '', 'II', 'III', 'IV', 'V', 'VI'][used[name]];
@@ -1826,7 +1848,7 @@
       const lies = liesShown() ? E.liesOf(g, p.id) : 0;
       const gl = p.glory;
       return `<button class="chip${p.alive ? '' : ' out'}${p.id === ctx.leader ? ' lead' : ''}${App.focused.has(p.id) ? ' on' : ''}${App.thinking.has(p.id) ? ' think' : ''}" data-pid="${p.id}" style="--pc:${p.color}" aria-label="${esc(p.name)}: ${gl} glory${lies ? `, ${lies} lies` : ''}">
-        ${p.id === ctx.leader ? `<svg class="ch-crown"><use href="#i-crown"/></svg>` : ''}<span class="ch-nm">${voiceBars}${esc(p.name)}${App.mirror ? `<span class="ch-model"> · ${esc(prettyModel(p.model))}</span>` : ''}</span>
+        ${p.id === ctx.leader ? `<svg class="ch-crown"><use href="#i-crown"/></svg>` : ''}<span class="ch-nm">${voiceBars}${esc(p.name)}${App.mirror && App.recording ? `<span class="ch-model"> · ${esc(prettyModel(p.model))}</span>` : ''}</span>
         <span class="ch-st">${p.alive ? `<span class="g">${icon('trophy')}${gl}</span>${p.double ? '<span class="token">2×</span>' : ''}${lies ? `<span class="l">${icon('mask')}${lies}</span>` : ''}` : '<span class="x">out</span>'}</span>
       </button>`;
     }).join('');
